@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $DataDir = 'C:\ProgramData\FocusGuard'
 $LockFile = Join-Path $DataDir 'updating.lock'
 $LogFile = Join-Path $DataDir 'update.log'
+$ErrFile = Join-Path $DataDir 'last-update-error.txt'
 
 function Write-UpdateMsg([string]$Text, [string]$Color = 'Gray') {
     if ($Silent) {
@@ -206,6 +207,7 @@ try {
 
     if (-not $Silent) { Write-Host '' }
     if ($online) {
+        if (Test-Path $ErrFile) { Remove-Item -Force $ErrFile -ErrorAction SilentlyContinue }
         Write-UpdateMsg "[OK] FocusGuard v$Version is updated and online!" 'Green'
         if (-not $NoLaunchApp -and -not $isSystem) {
             Start-Process $appOut
@@ -220,6 +222,9 @@ try {
     }
 } catch {
     Write-UpdateMsg "UPDATE FAILED: $($_.Exception.Message)" 'Red'
+    if ($Silent) {
+        try { Set-Content -Path $ErrFile -Value $_.Exception.Message -Encoding UTF8 } catch { }
+    }
     # Best-effort service restart so a failed update never leaves FocusGuardService dead.
     try {
         $svcExe = Join-Path $DataDir 'service\FocusGuardService.exe'

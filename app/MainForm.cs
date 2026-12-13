@@ -184,6 +184,7 @@ namespace FocusGuardApp
         private Button _btnSelfUpdate;
         private Button _btnCheckUpdate;
         private string _latestUpdateUrl = "";
+        private string _shownUpdateError = "";
         private Label _lblShieldInfo;
         private Button _btnShieldLock;
         private Button _btnUnlockExt;
@@ -2011,15 +2012,25 @@ namespace FocusGuardApp
 
                     if (!hasUpd)
                     {
+                        bool pendingAsset = GetBool(chk, "pendingAsset");
                         SafeUi(delegate
                         {
                             if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = true;
                             if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
                             _latestUpdateUrl = "";
                             ShowBanner("", false);
-                            MessageBox.Show(this,
-                                string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
-                                "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            if (pendingAsset)
+                            {
+                                MessageBox.Show(this,
+                                    string.Format("FocusGuard {0} is published on GitHub, but its Windows ZIP asset is still building or missing.\n\nPlease try again in ~2 minutes.", latestVer),
+                                    "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            }
+                            else
+                            {
+                                MessageBox.Show(this,
+                                    string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
+                                    "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
                         });
                         return;
                     }
@@ -3265,6 +3276,12 @@ namespace FocusGuardApp
                     _lblUpdateInfo.Text = hasLocalSrc
                         ? "Always ready — updates silently in-app from local folder or GitHub Releases (no CMD, no UAC, no OTP)."
                         : "Always ready — updates silently in-app directly from GitHub Releases (no CMD, no UAC, no OTP).";
+                }
+                string lastUpdErr = GetStr(_status, "lastUpdateError", "");
+                if (!string.IsNullOrEmpty(lastUpdErr) && lastUpdErr != _shownUpdateError)
+                {
+                    _shownUpdateError = lastUpdErr;
+                    ShowBanner("Last update failed: " + lastUpdErr, true);
                 }
 
                 // 3-Mode Protection state (Master Password / Telegram Bot / Email OTP)

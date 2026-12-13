@@ -295,16 +295,25 @@ async function checkGithubUpdate(currentVersion, { repo = DEFAULT_GITHUB_REPO, r
       latestVersion = decodeURIComponent(m[1]).trim();
       const candidate = `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(latestVersion)}/FocusGuard-Windows-${encodeURIComponent(latestVersion)}.zip`;
       if (isAllowedReleaseDownloadUrl(candidate, cleanRepo)) {
-        downloadUrl = candidate;
+        try {
+          const assetHead = await requestFn(candidate, 'HEAD', 10_000);
+          if (assetHead && assetHead.status >= 200 && assetHead.status < 400) {
+            downloadUrl = candidate;
+          }
+        } catch {
+          // Asset does not exist or could not be verified
+        }
       }
     }
   }
 
-  const updateAvailable = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0;
+  const assetReady = Boolean(downloadUrl);
+  const updateAvailable = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0 && assetReady;
   return {
     currentVersion: String(currentVersion || ''),
     latestVersion: latestVersion || String(currentVersion || ''),
     updateAvailable,
+    assetReady,
     downloadUrl,
     releasePageUrl,
     checkedFrom
@@ -336,9 +345,11 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
 
   const lockPath = path.join(dataDir, 'updating.lock');
   const logPath = path.join(dataDir, 'update.log');
+  const errPath = path.join(dataDir, 'last-update-error.txt');
   const runnerPath = path.join(dataDir, 'run-self-update.cmd');
   const psExe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 
+  try { fs.unlinkSync(errPath); } catch { /* ignore */ }
   fs.writeFileSync(lockPath, String(Date.now()), 'utf8');
 
   let cmdLines;
@@ -351,38 +362,46 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
       '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
       `$DownloadUrl = '${safeUrl}'`,
       `$Repo = '${safeRepo}'`,
-      'if (-not $DownloadUrl) {',
-      '  try {',
-      '    $api = Invoke-RestMethod -Uri ("https://api.github.com/repos/" + $Repo + "/releases/latest") -Headers @{ "User-Agent" = "FocusGuard-Updater" } -TimeoutSec 15',
-      '    $asset = $api.assets | Where-Object { $_.name -like "FocusGuard-Windows-*.zip" } | Select-Object -First 1',
-      '    if ($asset) { $DownloadUrl = [string]$asset.browser_download_url }',
-      '  } catch {',
-      '    $req = [Net.HttpWebRequest]::Create("https://github.com/" + $Repo + "/releases/latest")',
-      '    $req.AllowAutoRedirect = $false',
-      '    $req.Method = "HEAD"',
-      '    $resp = $req.GetResponse()',
-      '    $loc = $resp.Headers["Location"]',
-      '    $resp.Close()',
-      '    if ($loc -match "/releases/tag/([^/?#]+)") {',
-      '      $tag = $Matches[1]',
-      '      $DownloadUrl = "https://github.com/" + $Repo + "/releases/download/" + $tag + "/FocusGuard-Windows-" + $tag + ".zip"',
+      '$ErrFile = "C:\\ProgramData\\FocusGuard\\last-update-error.txt"',
+      'try {',
+      '  if (-not $DownloadUrl) {',
+      '    try {',
+      '      $api = Invoke-RestMethod -Uri ("https://api.github.com/repos/" + $Repo + "/releases/latest") -Headers @{ "User-Agent" = "FocusGuard-Updater" } -TimeoutSec 15',
+      '      $asset = $api.assets | Where-Object { $_.name -like "FocusGuard-Windows-*.zip" } | Select-Object -First 1',
+      '      if ($asset) { $DownloadUrl = [string]$asset.browser_download_url }',
+      '    } catch {',
+      '      $req = [Net.HttpWebRequest]::Create("https://github.com/" + $Repo + "/releases/latest")',
+      '      $req.AllowAutoRedirect = $false',
+      '      $req.Method = "HEAD"',
+      '      $resp = $req.GetResponse()',
+      '      $loc = $resp.Headers["Location"]',
+      '      $resp.Close()',
+      '      if ($loc -match "/releases/tag/([^/?#]+)") {',
+      '        $tag = $Matches[1]',
+      '        $DownloadUrl = "https://github.com/" + $Repo + "/releases/download/" + $tag + "/FocusGuard-Windows-" + $tag + ".zip"',
+      '      }',
       '    }',
       '  }',
-      '}',
-      'if (-not $DownloadUrl) { throw "Could not resolve FocusGuard Windows Release ZIP URL from GitHub." }',
-      '$StageDir = Join-Path "C:\\ProgramData\\FocusGuard" "update-staging"',
-      'if (Test-Path $StageDir) { Remove-Item -Path $StageDir -Recurse -Force }',
-      'New-Item -ItemType Directory -Path $StageDir -Force | Out-Null',
-      '$ZipFile = Join-Path $StageDir "release.zip"',
-      'Write-Output ("Downloading " + $DownloadUrl)',
-      'Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipFile -UseBasicParsing -TimeoutSec 120',
-      'Expand-Archive -Path $ZipFile -DestinationPath $StageDir -Force',
-      '$UpdScript = Get-ChildItem -Path $StageDir -Recurse -Filter "update.ps1" | Select-Object -First 1 -ExpandProperty FullName',
-      'if (-not $UpdScript) { throw "update.ps1 not found inside downloaded release archive." }',
-      '& "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $UpdScript -Silent -NoLaunchApp',
-      '$exitCode = $LASTEXITCODE',
-      'Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue',
-      'exit $exitCode'
+      '  if (-not $DownloadUrl) { throw "Could not resolve FocusGuard Windows Release ZIP URL from GitHub." }',
+      '  $StageDir = Join-Path "C:\\ProgramData\\FocusGuard" "update-staging"',
+      '  if (Test-Path $StageDir) { Remove-Item -Path $StageDir -Recurse -Force }',
+      '  New-Item -ItemType Directory -Path $StageDir -Force | Out-Null',
+      '  $ZipFile = Join-Path $StageDir "release.zip"',
+      '  Write-Output ("Downloading " + $DownloadUrl)',
+      '  Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipFile -UseBasicParsing -TimeoutSec 120',
+      '  Expand-Archive -Path $ZipFile -DestinationPath $StageDir -Force',
+      '  $UpdScript = Get-ChildItem -Path $StageDir -Recurse -Filter "update.ps1" | Select-Object -First 1 -ExpandProperty FullName',
+      '  if (-not $UpdScript) { throw "update.ps1 not found inside downloaded release archive." }',
+      '  & "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $UpdScript -Silent -NoLaunchApp',
+      '  $exitCode = $LASTEXITCODE',
+      '  Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue',
+      '  if ($exitCode -ne 0) { throw ("Updater script exited with code " + $exitCode) }',
+      '  if (Test-Path $ErrFile) { Remove-Item -Path $ErrFile -Force -ErrorAction SilentlyContinue }',
+      '  exit 0',
+      '} catch {',
+      '  try { Set-Content -Path $ErrFile -Value $_.Exception.Message -Encoding UTF8 } catch { }',
+      '  throw',
+      '}'
     ].join('\r\n') + '\r\n';
     fs.writeFileSync(ghScriptPath, ghPs, 'utf8');
     fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from GitHub (${cleanUrl || repo})\r\n`, 'utf8');

@@ -35,7 +35,23 @@ generateIcons(path.join(ROOT, 'extension', 'icons'));
 console.log('2) Syntax-checking JS files...');
 const jsFiles = walkFiles(ROOT, '.js');
 for (const file of jsFiles) {
-  run(process.execPath, ['--check', file], `node --check ${path.relative(ROOT, file)}`);
+  const rel = path.relative(ROOT, file);
+  const isEsm = rel.startsWith(`relay${path.sep}`) || rel.startsWith('relay/');
+  if (isEsm) {
+    try {
+      execFileSync(process.execPath, ['--input-type=module', '--check'], {
+        cwd: ROOT,
+        input: fs.readFileSync(file, 'utf8'),
+        stdio: ['pipe', 'inherit', 'inherit'],
+        windowsHide: true
+      });
+    } catch {
+      console.error(`[FAIL] node --input-type=module --check ${rel}`);
+      process.exit(1);
+    }
+  } else {
+    run(process.execPath, ['--check', file], `node --check ${rel}`);
+  }
 }
 console.log(`   OK (${jsFiles.length} JS files)`);
 

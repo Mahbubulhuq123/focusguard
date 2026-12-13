@@ -105,7 +105,9 @@ function Copy-FocusGuardRuntime([string]$RepoRoot, [string]$DataDir, [string]$No
 
     # Record resolved node.exe path and trusted source repo path for in-app self-updates.
     Set-Content -Path (Join-Path $DataDir 'service\node-path.txt') -Value $NodeExe -Encoding UTF8 -NoNewline
-    Set-Content -Path (Join-Path $DataDir 'source-path.txt') -Value $RepoRoot -Encoding UTF8 -NoNewline
+    if ($RepoRoot -notlike "$DataDir\update-staging*") {
+        Set-Content -Path (Join-Path $DataDir 'source-path.txt') -Value $RepoRoot -Encoding UTF8 -NoNewline
+    }
 }
 
 function Build-FocusGuardService([string]$DataDir) {

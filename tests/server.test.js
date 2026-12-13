@@ -866,21 +866,44 @@ test('GitHub update helpers validate release URLs, compare semver, and fall back
   assert.equal(isAllowedReleaseDownloadUrl('http://github.com/Mahbubulhuq123/focusguard/releases/download/v1.1.0/a.zip'), false);
   assert.equal(isAllowedReleaseDownloadUrl('https://evil.example.com/FocusGuard.zip'), false);
 
-  // Rate-limited API (403) falls back cleanly to HEAD /releases/latest Location redirect
+  // Rate-limited API (403) falls back cleanly to HEAD /releases/latest Location redirect + HEAD asset verification
   const res = await checkGithubUpdate('1.0.0', {
     requestFn: async (url, method) => {
       if (method === 'GET') return { status: 403, headers: {}, body: '{"message":"rate limit"}' };
-      return {
-        status: 302,
-        headers: { location: 'https://github.com/Mahbubulhuq123/focusguard/releases/tag/v1.2.0' },
-        body: ''
-      };
+      if (url.endsWith('/releases/latest')) {
+        return {
+          status: 302,
+          headers: { location: 'https://github.com/Mahbubulhuq123/focusguard/releases/tag/v1.2.0' },
+          body: ''
+        };
+      }
+      return { status: 302, headers: { location: 'https://objects.githubusercontent.com/asset' }, body: '' };
     }
   });
   assert.equal(res.updateAvailable, true);
+  assert.equal(res.assetReady, true);
   assert.equal(res.latestVersion, 'v1.2.0');
   assert.equal(res.checkedFrom, 'github_redirect');
   assert.match(res.downloadUrl, /FocusGuard-Windows-v1\.2\.0\.zip$/);
+
+  // If the redirect tag exists on GitHub but the Windows ZIP asset returns 404, do not advertise a broken download
+  const missingAssetRes = await checkGithubUpdate('1.0.0', {
+    requestFn: async (url, method) => {
+      if (method === 'GET') return { status: 403, headers: {}, body: '{"message":"rate limit"}' };
+      if (url.endsWith('/releases/latest')) {
+        return {
+          status: 302,
+          headers: { location: 'https://github.com/Mahbubulhuq123/focusguard/releases/tag/v1.2.0' },
+          body: ''
+        };
+      }
+      return { status: 404, headers: {}, body: '' };
+    }
+  });
+  assert.equal(missingAssetRes.updateAvailable, false);
+  assert.equal(missingAssetRes.assetReady, false);
+  assert.equal(missingAssetRes.downloadUrl, '');
+  assert.equal(missingAssetRes.latestVersion, 'v1.2.0');
 });
 
 test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub release cleanly', async () => {
@@ -894,7 +917,8 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.2.0';
+  let fakeLatest = 'v1.2.1';
+  let fakeHasAsset = true;
   const app = createServer({
     dataDir: tmpDir,
     port: 0,
@@ -902,8 +926,11 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     checkUpdateFn: async (cur) => ({
       currentVersion: cur,
       latestVersion: fakeLatest,
-      updateAvailable: compareSemver(fakeLatest, cur) > 0,
-      downloadUrl: `https://github.com/Mahbubulhuq123/focusguard/releases/download/${fakeLatest}/FocusGuard-Windows-${fakeLatest}.zip`,
+      updateAvailable: fakeHasAsset && compareSemver(fakeLatest, cur) > 0,
+      assetReady: fakeHasAsset,
+      downloadUrl: fakeHasAsset
+        ? `https://github.com/Mahbubulhuq123/focusguard/releases/download/${fakeLatest}/FocusGuard-Windows-${fakeLatest}.zip`
+        : '',
       releasePageUrl: 'https://github.com/Mahbubulhuq123/focusguard/releases/latest'
     })
   });
@@ -913,14 +940,27 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     const upToDate = await (await fetch(`${base}/api/maintenance/check-update`)).json();
     assert.equal(upToDate.ok, true);
     assert.equal(upToDate.updateAvailable, false);
+    assert.equal(upToDate.pendingAsset, false);
     assert.equal(upToDate.recommendedMode, 'none');
 
     fakeLatest = 'v1.3.0';
+    fakeHasAsset = true;
     const hasNew = await (await fetch(`${base}/api/maintenance/check-update`)).json();
     assert.equal(hasNew.ok, true);
     assert.equal(hasNew.updateAvailable, true);
+    assert.equal(hasNew.pendingAsset, false);
     assert.equal(hasNew.recommendedMode, 'github');
     assert.equal(hasNew.latestVersion, 'v1.3.0');
+
+    // Newer tag published on GitHub without Windows ZIP attached yet -> pendingAsset = true, no broken download
+    fakeLatest = 'v1.4.0';
+    fakeHasAsset = false;
+    const pending = await (await fetch(`${base}/api/maintenance/check-update`)).json();
+    assert.equal(pending.ok, true);
+    assert.equal(pending.updateAvailable, false);
+    assert.equal(pending.pendingAsset, true);
+    assert.equal(pending.recommendedMode, 'none');
+    assert.equal(pending.latestVersion, 'v1.4.0');
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

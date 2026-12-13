@@ -12,7 +12,7 @@ test('icacls root (OI)(CI) + resetChildrenAcls keeps nested files readable', () 
   if (process.platform !== 'win32') return;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-acl-test-'));
-  const user = process.env.USERNAME;
+  const user = process.env.USERNAME || os.userInfo().username;
   assert.ok(user, 'USERNAME env var should exist on Windows');
 
   try {

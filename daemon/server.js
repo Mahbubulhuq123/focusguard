@@ -358,6 +358,7 @@ function createServer({
       extensionsUnlockUntil: Number(cfg.extensionsUnlockUntil || 0),
       selfUpdateAvailable: true,
       localSourceAvailable: Boolean(resolveTrustedSourceDir(dataDir)),
+      lastUpdateError: readRecentUpdateError(dataDir, nowFn()),
       quickFocusUntil: Number(cfg.quickFocusUntil || 0),
       usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
       usageLockoutName: String(cfg.usageLockoutName || ''),
@@ -371,6 +372,20 @@ function createServer({
       youtube: cfg.youtube,
       serverTime: nowFn()
     };
+  }
+
+  function readRecentUpdateError(dir, nowMs) {
+    try {
+      const errFile = path.join(dir, 'last-update-error.txt');
+      if (!fs.existsSync(errFile)) return '';
+      const stat = fs.statSync(errFile);
+      if (nowMs - stat.mtimeMs > 10 * 60_000) return '';
+      const raw = fs.readFileSync(errFile, 'utf8').trim();
+      if (!raw) return '';
+      return raw.split(/\r?\n/)[0].trim().slice(0, 240);
+    } catch {
+      return '';
+    }
   }
 
   function verifyAuth(req) {
@@ -843,8 +858,9 @@ function createServer({
         }
         const localSourceVersion = getLocalSourceVersion(dataDir);
         const localUpdateAvailable = Boolean(localSourceVersion) && compareSemver(localSourceVersion, APP_VERSION) > 0;
-        const ghUpdateAvailable = Boolean(gh && gh.updateAvailable);
-        if (!ghUpdateAvailable && !localUpdateAvailable && ghErr) {
+        const ghUpdateAvailable = Boolean(gh && gh.updateAvailable && gh.downloadUrl);
+        const pendingAsset = !ghUpdateAvailable && Boolean(gh && gh.latestVersion) && compareSemver(gh.latestVersion, APP_VERSION) > 0 && !gh.downloadUrl;
+        if (!ghUpdateAvailable && !localUpdateAvailable && !pendingAsset && ghErr) {
           return sendJson(res, 502, { error: `Could not check GitHub Releases: ${ghErr}` });
         }
         const updateAvailable = ghUpdateAvailable || localUpdateAvailable;
@@ -857,6 +873,7 @@ function createServer({
           currentVersion: APP_VERSION,
           latestVersion,
           updateAvailable,
+          pendingAsset,
           recommendedMode,
           downloadUrl: ghUpdateAvailable ? String(gh.downloadUrl || '') : '',
           releasePageUrl: String((gh && gh.releasePageUrl) || 'https://github.com/Mahbubulhuq123/focusguard/releases/latest'),
