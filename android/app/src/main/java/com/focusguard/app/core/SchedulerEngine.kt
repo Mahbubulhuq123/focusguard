@@ -1,0 +1,182 @@
+package com.focusguard.app.core
+
+import com.focusguard.app.model.ActiveMode
+import com.focusguard.app.model.ActiveStatus
+import com.focusguard.app.model.FocusConfig
+import com.focusguard.app.model.ScheduleRule
+import com.focusguard.app.model.ScheduleType
+import com.focusguard.app.model.UsageLockoutRule
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+object SchedulerEngine {
+
+    private val TIME_12H_FMT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val DATE_TIME_12H_FMT = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
+
+    fun dayOfWeekToIndex(dow: DayOfWeek): Int = when (dow) {
+        DayOfWeek.SUNDAY -> 0
+        DayOfWeek.MONDAY -> 1
+        DayOfWeek.TUESDAY -> 2
+        DayOfWeek.WEDNESDAY -> 3
+        DayOfWeek.THURSDAY -> 4
+        DayOfWeek.FRIDAY -> 5
+        DayOfWeek.SATURDAY -> 6
+    }
+
+    fun formatMinute12h(minuteOfDay: Int): String {
+        val clamped = ((minuteOfDay % 1440) + 1440) % 1440
+        val h24 = clamped / 60
+        val m = clamped % 60
+        val ampm = if (h24 >= 12) "PM" else "AM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return String.format(Locale.US, "%d:%02d %s", h12, m, ampm)
+    }
+
+    fun formatTimestamp12h(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        if (epochMs <= 0L) return ""
+        val dt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
+        val now = Instant.now().atZone(zoneId)
+        return if (dt.toLocalDate() == now.toLocalDate()) {
+            dt.format(TIME_12H_FMT)
+        } else {
+            dt.format(DATE_TIME_12H_FMT)
+        }
+    }
+
+    fun evaluateActiveState(
+        config: FocusConfig,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ActiveStatus {
+        var active = false
+        var bestEnd = 0L
+        var label = ""
+
+        if (config.usageLockUntilMs > nowMs) {
+            active = true
+            bestEnd = config.usageLockUntilMs
+            label = config.usageLockLabel.ifBlank { "Usage-Based Lockout" }
+        }
+
+        if (config.quickLockUntilMs > nowMs) {
+            active = true
+            if (config.quickLockUntilMs > bestEnd) {
+                bestEnd = config.quickLockUntilMs
+                label = "Regular Lockout"
+            }
+        }
+
+        val zdt = Instant.ofEpochMilli(nowMs).atZone(zoneId)
+        for (rule in config.schedules) {
+            if (!rule.enabled) continue
+            val endMs = matchScheduleWindowEndMs(rule, zdt, zoneId)
+            if (endMs != null && endMs > nowMs) {
+                active = true
+                if (endMs > bestEnd) {
+                    bestEnd = endMs
+                    label = rule.name
+                }
+            }
+        }
+
+        return ActiveStatus(active = active, reasonLabel = label, endsAtMs = bestEnd)
+    }
+
+    fun isUsageRuleActiveNow(
+        rule: UsageLockoutRule,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        if (!rule.enabled) return false
+        val date = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        return when (rule.activeMode) {
+            ActiveMode.ALWAYS -> true
+            ActiveMode.WEEKLY -> rule.days.contains(dayOfWeekToIndex(date.dayOfWeek))
+            ActiveMode.DATE_RANGE -> dateMatchesRange(date, rule.startDate, rule.endDate, rule.repeatMonthly)
+        }
+    }
+
+    private fun matchScheduleWindowEndMs(
+        rule: ScheduleRule,
+        zdt: ZonedDateTime,
+        zoneId: ZoneId
+    ): Long? {
+        val today = zdt.toLocalDate()
+        val minuteOfDay = zdt.hour * 60 + zdt.minute
+        val overnight = rule.endMinute <= rule.startMinute
+
+        if (!overnight) {
+            if (minuteOfDay in rule.startMinute until rule.endMinute &&
+                dateMatchesSchedule(rule, today)
+            ) {
+                return dateTimeMillis(today, rule.endMinute, zoneId)
+            }
+            return null
+        }
+
+        // Overnight window (e.g., 10:00 PM -> 2:00 AM):
+        // Part 1: started today at startMinute, ends tomorrow at endMinute
+        if (minuteOfDay >= rule.startMinute && dateMatchesSchedule(rule, today)) {
+            return dateTimeMillis(today.plusDays(1), rule.endMinute, zoneId)
+        }
+        // Part 2: started yesterday at startMinute, ends today at endMinute
+        val yesterday = today.minusDays(1)
+        if (minuteOfDay < rule.endMinute && dateMatchesSchedule(rule, yesterday)) {
+            return dateTimeMillis(today, rule.endMinute, zoneId)
+        }
+        return null
+    }
+
+    private fun dateMatchesSchedule(rule: ScheduleRule, date: LocalDate): Boolean {
+        return when (rule.type) {
+            ScheduleType.WEEKLY -> rule.days.contains(dayOfWeekToIndex(date.dayOfWeek))
+            ScheduleType.DATE_RANGE -> dateMatchesRange(date, rule.startDate, rule.endDate, rule.repeatMonthly)
+        }
+    }
+
+    internal fun dateMatchesRange(
+        date: LocalDate,
+        startStr: String,
+        endStr: String,
+        repeatMonthly: Boolean
+    ): Boolean {
+        val start = runCatching { LocalDate.parse(startStr.trim()) }.getOrNull() ?: return false
+        val end = runCatching {
+            if (endStr.isBlank()) start else LocalDate.parse(endStr.trim())
+        }.getOrNull() ?: return false
+
+        if (!repeatMonthly) {
+            val lo = if (start <= end) start else end
+            val hi = if (start <= end) end else start
+            return !date.isBefore(lo) && !date.isAfter(hi)
+        }
+
+        // Monthly repeat: compare day-of-month (clamped to current month length)
+        val monthLen = date.lengthOfMonth()
+        val sDay = start.dayOfMonth.coerceAtMost(monthLen)
+        val eDay = end.dayOfMonth.coerceAtMost(monthLen)
+        val day = date.dayOfMonth
+        return if (sDay <= eDay) {
+            day in sDay..eDay
+        } else {
+            // Wrap-around month range (e.g., day 28 -> day 3)
+            day >= sDay || day <= eDay
+        }
+    }
+
+    private fun dateTimeMillis(date: LocalDate, minuteOfDay: Int, zoneId: ZoneId): Long {
+        val h = (minuteOfDay / 60).coerceIn(0, 23)
+        val m = (minuteOfDay % 60).coerceIn(0, 59)
+        return date.atTime(h, m).atZone(zoneId).toInstant().toEpochMilli()
+    }
+}

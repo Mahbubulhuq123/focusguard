@@ -1,0 +1,408 @@
+package com.focusguard.app.data
+
+import android.content.Context
+import com.focusguard.app.core.DomainAndYoutubeMatcher
+import com.focusguard.app.core.OtpManager
+import com.focusguard.app.core.RelayClient
+import com.focusguard.app.core.SecurityManager
+import com.focusguard.app.model.FocusConfig
+import com.focusguard.app.model.PartnerConfig
+import com.focusguard.app.model.ProtectionMode
+import com.focusguard.app.model.ScheduleRule
+import com.focusguard.app.model.UsageLockoutRule
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.File
+
+class ConfigRepository private constructor(context: Context) {
+
+    companion object {
+        private const val FILE_NAME = "focusguard_config.json"
+        private const val UNLOCK_TTL_MS = 15 * 60_000L
+        private const val EMERGENCY_DELAY_MS = 72L * 60L * 60L * 1000L
+
+        @Volatile
+        private var instance: ConfigRepository? = null
+
+        fun getInstance(context: Context): ConfigRepository {
+            return instance ?: synchronized(this) {
+                instance ?: ConfigRepository(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+
+    private val configFile = File(context.filesDir, FILE_NAME)
+    private val otpManager = OtpManager()
+
+    @Volatile
+    private var unlockedUntilMs: Long = 0L
+
+    @Volatile
+    private var pendingPartnerSetup: PendingPartner? = null
+
+    private data class PendingPartner(
+        val mode: ProtectionMode,
+        val partnerName: String,
+        val target: String,
+        val partnerToken: String
+    )
+
+    private val _config = MutableStateFlow(loadFromDisk())
+    val config: StateFlow<FocusConfig> = _config.asStateFlow()
+
+    private val _unlocked = MutableStateFlow(false)
+    val unlocked: StateFlow<Boolean> = _unlocked.asStateFlow()
+
+    private fun loadFromDisk(): FocusConfig {
+        if (!configFile.exists()) return FocusConfig()
+        return runCatching {
+            val raw = configFile.readText(Charsets.UTF_8)
+            FocusConfig.fromJson(JSONObject(raw))
+        }.getOrDefault(FocusConfig())
+    }
+
+    @Synchronized
+    private fun save(next: FocusConfig) {
+        val tmp = File(configFile.parentFile, "$FILE_NAME.tmp")
+        tmp.writeText(next.toJson().toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(configFile)) {
+            configFile.writeText(next.toJson().toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+        _config.value = next
+    }
+
+    fun isUnlockedNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cfg = _config.value
+        if (!cfg.setupCompleted) return true
+        if (cfg.partner.emergencyUnlockAt in 1..nowMs) {
+            return true
+        }
+        val active = unlockedUntilMs > nowMs
+        if (_unlocked.value != active) _unlocked.value = active
+        return active
+    }
+
+    fun lockNow() {
+        unlockedUntilMs = 0L
+        _unlocked.value = false
+    }
+
+    private fun markUnlocked(nowMs: Long = System.currentTimeMillis()) {
+        unlockedUntilMs = nowMs + UNLOCK_TTL_MS
+        _unlocked.value = true
+    }
+
+    private fun requireUnlocked() {
+        if (!isUnlockedNow()) {
+            throw SecurityException("Settings are locked. Unlock with your active protection mode first.")
+        }
+    }
+
+    /** Step 1 of onboarding: sets Master Password and returns one-time 24-char Recovery Code. */
+    fun initializeMasterPassword(password: String): String {
+        require(password.length >= 8) { "Master Password must be at least 8 characters." }
+        val passHashed = SecurityManager.hashSecret(password)
+        val recoveryCode = SecurityManager.generateRecoveryCode()
+        val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(recoveryCode))
+        val cur = _config.value
+        save(
+            cur.copy(
+                passwordHash = passHashed.hashHex,
+                passwordSalt = passHashed.saltHex,
+                recoveryHash = recHashed.hashHex,
+                recoverySalt = recHashed.saltHex
+            )
+        )
+        markUnlocked()
+        return recoveryCode
+    }
+
+    fun completeOnboarding() {
+        val cur = _config.value
+        save(cur.copy(setupCompleted = true, protectionLocked = true))
+        lockNow()
+    }
+
+    /** Sends a 6-digit OTP to the active Accountability Partner for unlock or uninstall. */
+    fun requestActivePartnerOtp(purpose: String): String {
+        val cfg = _config.value
+        require(cfg.partner.isPartnerActive()) { "No Accountability Partner is configured." }
+        val issued = otpManager.issue(purpose)
+        if (!issued.ok) throw IllegalStateException(issued.error)
+        val provider = if (cfg.partner.mode == ProtectionMode.TELEGRAM) "telegram" else "email"
+        RelayClient.sendOtpOrAlert(
+            relayUrl = cfg.partner.relayUrl,
+            provider = provider,
+            target = cfg.partner.target,
+            partnerToken = cfg.partner.partnerToken,
+            kind = "approval_otp",
+            action = purpose,
+            code = issued.code,
+            partnerName = cfg.partner.partnerName.ifBlank { "Partner" }
+        )
+        val masked = if (provider == "telegram") {
+            SecurityManager.maskChatId(cfg.partner.target)
+        } else {
+            SecurityManager.maskEmail(cfg.partner.target)
+        }
+        return "6-digit code sent to $masked (valid 5 min)."
+    }
+
+    /** Unlocks settings using the CURRENTLY ACTIVE protection mode (or Emergency Recovery Code). */
+    fun unlock(secretInput: String, useRecoveryCode: Boolean = false): String {
+        val cfg = _config.value
+        if (useRecoveryCode) {
+            val norm = SecurityManager.normalizeRecoveryInput(secretInput)
+            if (!SecurityManager.verifySecret(norm, cfg.recoveryHash, cfg.recoverySalt)) {
+                throw SecurityException("Invalid Emergency Recovery Code.")
+            }
+            markUnlocked()
+            return "Unlocked with Emergency Recovery Code."
+        }
+        if (cfg.partner.isPartnerActive()) {
+            val res = otpManager.verify("unlock", secretInput)
+            if (!res.ok) throw SecurityException(res.error)
+            markUnlocked()
+            return "Unlocked via Partner OTP."
+        }
+        if (!SecurityManager.verifySecret(secretInput, cfg.passwordHash, cfg.passwordSalt)) {
+            throw SecurityException("Incorrect Master Password.")
+        }
+        markUnlocked()
+        return "Unlocked with Master Password."
+    }
+
+    /** Starts Zero-Setup Email or Telegram Partner verification (requires active unlock if setupCompleted). */
+    fun startPartnerSetup(
+        mode: ProtectionMode,
+        partnerName: String,
+        target: String,
+        partnerToken: String = ""
+    ): String {
+        requireUnlocked()
+        require(mode == ProtectionMode.EMAIL || mode == ProtectionMode.TELEGRAM) { "Choose Email or Telegram." }
+        val cleanTarget = target.trim()
+        if (mode == ProtectionMode.EMAIL) {
+            require(cleanTarget.contains('@') && cleanTarget.contains('.')) { "Enter a valid partner email address." }
+        } else {
+            require(cleanTarget.matches(Regex("^-?\\d{5,20}$")) && partnerToken.isNotBlank()) {
+                "Pair your partner via the 1-click Telegram invite link first."
+            }
+        }
+        val issued = otpManager.issue("setup")
+        if (!issued.ok) throw IllegalStateException(issued.error)
+        val provider = if (mode == ProtectionMode.TELEGRAM) "telegram" else "email"
+        RelayClient.sendOtpOrAlert(
+            relayUrl = _config.value.partner.relayUrl,
+            provider = provider,
+            target = cleanTarget,
+            partnerToken = partnerToken,
+            kind = "setup_otp",
+            action = "setup",
+            code = issued.code,
+            partnerName = partnerName.ifBlank { "Partner" }
+        )
+        pendingPartnerSetup = PendingPartner(mode, partnerName.ifBlank { "Partner" }, cleanTarget, partnerToken)
+        return "6-digit verification code sent to ${if (mode == ProtectionMode.EMAIL) SecurityManager.maskEmail(cleanTarget) else partnerName}."
+    }
+
+    /** Confirms 6-digit setup code and activates the new Partner Protection mode. */
+    fun confirmPartnerSetup(code: String) {
+        requireUnlocked()
+        val pending = pendingPartnerSetup ?: throw IllegalStateException("Send a setup code first.")
+        val verified = otpManager.verify("setup", code)
+        if (!verified.ok) throw SecurityException(verified.error)
+        val cur = _config.value
+        save(
+            cur.copy(
+                partner = PartnerConfig(
+                    mode = pending.mode,
+                    partnerName = pending.partnerName,
+                    target = pending.target,
+                    partnerToken = pending.partnerToken,
+                    relayUrl = cur.partner.relayUrl,
+                    tamperAlerts = cur.partner.tamperAlerts,
+                    emergencyUnlockAt = 0L
+                )
+            )
+        )
+        pendingPartnerSetup = null
+        sendAlertAsync("setup_complete")
+    }
+
+    /** Switches protection mode back to Master Password (requires active unlock!). */
+    fun switchToMasterPassword() {
+        requireUnlocked()
+        val cur = _config.value
+        val wasPartner = cur.partner.isPartnerActive()
+        if (wasPartner) sendAlertAsync("disabled")
+        save(
+            cur.copy(
+                partner = PartnerConfig(
+                    mode = ProtectionMode.MASTER_PASSWORD,
+                    relayUrl = cur.partner.relayUrl
+                )
+            )
+        )
+    }
+
+    fun startEmergencyEscape(nowMs: Long = System.currentTimeMillis()) {
+        val cur = _config.value
+        val unlockAt = nowMs + EMERGENCY_DELAY_MS
+        save(cur.copy(partner = cur.partner.copy(emergencyUnlockAt = unlockAt)))
+        sendAlertAsync("emergency_start")
+    }
+
+    fun cancelEmergencyEscape() {
+        val cur = _config.value
+        save(cur.copy(partner = cur.partner.copy(emergencyUnlockAt = 0L)))
+        sendAlertAsync("emergency_cancel")
+    }
+
+    fun sendAlertAsync(action: String) {
+        val cfg = _config.value
+        if (!cfg.partner.isPartnerActive() || !cfg.partner.tamperAlerts) return
+        val provider = if (cfg.partner.mode == ProtectionMode.TELEGRAM) "telegram" else "email"
+        Thread {
+            runCatching {
+                RelayClient.sendOtpOrAlert(
+                    relayUrl = cfg.partner.relayUrl,
+                    provider = provider,
+                    target = cfg.partner.target,
+                    partnerToken = cfg.partner.partnerToken,
+                    kind = "alert",
+                    action = action,
+                    partnerName = cfg.partner.partnerName.ifBlank { "Partner" }
+                )
+            }
+        }.start()
+    }
+
+    // --- UNLOCK-FREE ADDITIVE ACTIONS (never require partner OTP!) ---
+
+    fun startRegularLockout(untilMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        require(untilMs > nowMs + 30_000L) { "Lockout end time must be in the future." }
+        val cur = _config.value
+        save(cur.copy(quickLockUntilMs = maxOf(cur.quickLockUntilMs, untilMs)))
+    }
+
+    fun triggerUsageLockout(rule: UsageLockoutRule, nowMs: Long = System.currentTimeMillis()) {
+        val untilMs = nowMs + rule.lockoutMinutes * 60_000L
+        val cur = _config.value
+        if (untilMs > cur.usageLockUntilMs) {
+            save(cur.copy(usageLockUntilMs = untilMs, usageLockLabel = "Usage Lockout: ${rule.name}"))
+        }
+    }
+
+    fun addSchedule(rule: ScheduleRule) {
+        val cur = _config.value
+        save(cur.copy(schedules = cur.schedules + rule))
+    }
+
+    fun addUsageLockout(rule: UsageLockoutRule) {
+        val cur = _config.value
+        save(cur.copy(usageLockouts = cur.usageLockouts + rule))
+    }
+
+    fun addBlockedDomain(rawDomain: String) {
+        val clean = DomainAndYoutubeMatcher.normalizeDomain(rawDomain)
+            ?: throw IllegalArgumentException("Invalid domain (example: reddit.com).")
+        val cur = _config.value
+        if (cur.blockedDomains.contains(clean)) return
+        save(cur.copy(blockedDomains = cur.blockedDomains + clean))
+    }
+
+    fun addBlockedPackage(pkg: String) {
+        val clean = pkg.trim()
+        require(clean.contains('.') && clean.length >= 4) { "Invalid Android package name." }
+        val cur = _config.value
+        if (cur.blockedPackages.contains(clean)) return
+        save(cur.copy(blockedPackages = cur.blockedPackages + clean))
+    }
+
+    fun addYoutubeWhitelist(channel: String) {
+        val clean = channel.trim()
+        require(clean.isNotEmpty()) { "Enter a YouTube channel name or @handle." }
+        val cur = _config.value
+        if (cur.youtube.whitelistedChannels.any { it.equals(clean, ignoreCase = true) }) return
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels + clean)))
+    }
+
+    fun addYoutubeBlocklist(channel: String) {
+        val clean = channel.trim()
+        require(clean.isNotEmpty()) { "Enter a YouTube channel name or @handle." }
+        val cur = _config.value
+        if (cur.youtube.blockedChannels.any { it.equals(clean, ignoreCase = true) }) return
+        save(cur.copy(youtube = cur.youtube.copy(blockedChannels = cur.youtube.blockedChannels + clean)))
+    }
+
+    // --- PROTECTED ACTIONS (require active unlock!) ---
+
+    fun removeSchedule(id: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(schedules = cur.schedules.filterNot { it.id == id }))
+    }
+
+    fun toggleSchedule(id: String, enabled: Boolean) {
+        if (!enabled) requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(schedules = cur.schedules.map { if (it.id == id) it.copy(enabled = enabled) else it }))
+    }
+
+    fun removeUsageLockout(id: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(usageLockouts = cur.usageLockouts.filterNot { it.id == id }))
+    }
+
+    fun removeBlockedDomain(domain: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(blockedDomains = cur.blockedDomains.filterNot { it == domain }))
+    }
+
+    fun removeBlockedPackage(pkg: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(blockedPackages = cur.blockedPackages.filterNot { it == pkg }))
+    }
+
+    fun removeYoutubeWhitelist(channel: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels.filterNot { it == channel })))
+    }
+
+    fun removeYoutubeBlocklist(channel: String) {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(youtube = cur.youtube.copy(blockedChannels = cur.youtube.blockedChannels.filterNot { it == channel })))
+    }
+
+    fun updateYoutubeFlags(enabled: Boolean? = null, blockShorts: Boolean? = null, strictWhitelist: Boolean? = null) {
+        val cur = _config.value.youtube
+        val loosening = (enabled == false && cur.enabled) ||
+            (blockShorts == false && cur.blockShorts) ||
+            (strictWhitelist == false && cur.strictWhitelist)
+        if (loosening) requireUnlocked()
+        save(
+            _config.value.copy(
+                youtube = cur.copy(
+                    enabled = enabled ?: cur.enabled,
+                    blockShorts = blockShorts ?: cur.blockShorts,
+                    strictWhitelist = strictWhitelist ?: cur.strictWhitelist
+                )
+            )
+        )
+    }
+
+    fun cancelActiveLockouts() {
+        requireUnlocked()
+        val cur = _config.value
+        save(cur.copy(quickLockUntilMs = 0L, usageLockUntilMs = 0L, usageLockLabel = ""))
+    }
+}

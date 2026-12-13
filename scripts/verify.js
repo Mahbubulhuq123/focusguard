@@ -12,7 +12,7 @@ const buildOnly = process.argv.includes('--build-only');
 function walkFiles(dir, ext) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist') continue;
+    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'android') continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walkFiles(full, ext));
     else if (entry.name.endsWith(ext)) out.push(full);

@@ -1,0 +1,1522 @@
+package com.focusguard.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.focusguard.app.core.PairStartResult
+import com.focusguard.app.core.PairStatusResult
+import com.focusguard.app.core.RelayClient
+import com.focusguard.app.core.SchedulerEngine
+import com.focusguard.app.core.SecurityManager
+import com.focusguard.app.data.ConfigRepository
+import com.focusguard.app.model.ActiveMode
+import com.focusguard.app.model.FocusConfig
+import com.focusguard.app.model.ProtectionMode
+import com.focusguard.app.model.ScheduleRule
+import com.focusguard.app.model.ScheduleType
+import com.focusguard.app.model.UsageLockoutRule
+import com.focusguard.app.model.UsageScope
+import com.focusguard.app.service.UsageMonitorService
+import com.focusguard.app.ui.theme.FgAmber
+import com.focusguard.app.ui.theme.FgBg
+import com.focusguard.app.ui.theme.FgBorder
+import com.focusguard.app.ui.theme.FgDanger
+import com.focusguard.app.ui.theme.FgMuted
+import com.focusguard.app.ui.theme.FgSurface
+import com.focusguard.app.ui.theme.FgTeal
+import com.focusguard.app.ui.theme.FgText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+private val DAY_LABELS = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FocusGuardRoot(
+    repo: ConfigRepository,
+    openUnlockRequested: Boolean,
+    onConsumeUnlockRequest: () -> Unit
+) {
+    val config by repo.config.collectAsState()
+    val unlocked by repo.unlocked.collectAsState()
+    var bannerMsg by remember { mutableStateOf("") }
+    var bannerIsError by remember { mutableStateOf(false) }
+    var showUnlockDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            tick++
+            repo.isUnlockedNow()
+        }
+    }
+
+    LaunchedEffect(openUnlockRequested) {
+        if (openUnlockRequested) {
+            showUnlockDialog = true
+            bannerMsg = "Uninstall / Settings protection triggered. Unlock first to modify shield."
+            bannerIsError = true
+            onConsumeUnlockRequest()
+        }
+    }
+
+    fun showStatus(msg: String, isError: Boolean = false) {
+        bannerMsg = msg
+        bannerIsError = isError
+    }
+
+    if (!config.setupCompleted) {
+        OnboardingFlow(repo = repo, onNotify = ::showStatus)
+        return
+    }
+
+    Scaffold(
+        containerColor = FgBg,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = FgSurface),
+                title = {
+                    Column {
+                        Text("FocusGuard", color = FgTeal, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        val modeLabel = when (config.partner.mode) {
+                            ProtectionMode.TELEGRAM -> "Telegram Partner Lock"
+                            ProtectionMode.EMAIL -> "Email Partner Lock"
+                            ProtectionMode.MASTER_PASSWORD -> "Master Password Lock"
+                        }
+                        Text(modeLabel, color = FgMuted, fontSize = 11.sp)
+                    }
+                },
+                actions = {
+                    if (unlocked) {
+                        OutlinedButton(
+                            onClick = {
+                                repo.lockNow()
+                                showStatus("Settings locked.")
+                            },
+                            border = BorderStroke(1.dp, FgTeal),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Icon(Icons.Default.CheckCircle, null, tint = FgTeal)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Lock", color = FgTeal)
+                        }
+                    } else {
+                        Button(
+                            onClick = { showUnlockDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Unlock", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = FgSurface) {
+                val tabs = listOf(
+                    Triple("Overview", Icons.Default.Home, 0),
+                    Triple("Lockouts", Icons.Default.Notifications, 1),
+                    Triple("Schedules", Icons.Default.DateRange, 2),
+                    Triple("Blocking", Icons.Default.Warning, 3),
+                    Triple("Shield", Icons.Default.Settings, 4)
+                )
+                tabs.forEach { (label, icon, idx) ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (bannerMsg.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (bannerIsError) Color(0xFF450A0A) else Color(0xFF064E3B)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(bannerMsg, color = FgText, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { bannerMsg = "" }) {
+                            Text("Dismiss", color = FgTeal)
+                        }
+                    }
+                }
+            }
+
+            when (selectedTab) {
+                0 -> OverviewTab(config, unlocked, tick, repo, ::showStatus)
+                1 -> LockoutsTab(config, unlocked, repo, ::showStatus)
+                2 -> SchedulesTab(config, unlocked, repo, ::showStatus)
+                3 -> BlockingTab(config, unlocked, repo, ::showStatus)
+                4 -> ShieldTab(config, unlocked, repo, ::showStatus) { showUnlockDialog = true }
+            }
+        }
+    }
+
+    if (showUnlockDialog) {
+        UnlockDialog(
+            config = config,
+            repo = repo,
+            onDismiss = { showUnlockDialog = false },
+            onSuccess = { msg ->
+                showUnlockDialog = false
+                showStatus(msg)
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnboardingFlow(
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var step by remember { mutableIntStateOf(1) }
+    var pass1 by remember { mutableStateOf("") }
+    var pass2 by remember { mutableStateOf("") }
+    var recoveryCode by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf("") }
+    val config by repo.config.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(FgBg)
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Spacer(Modifier.height(12.dp))
+        Text("FocusGuard Setup", color = FgTeal, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("Step $step of 3 — Zero-Setup Accountability & Study Shield", color = FgMuted, fontSize = 13.sp)
+
+        if (errorMsg.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF450A0A))) {
+                Text(errorMsg, color = FgText, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+            }
+        }
+
+        when (step) {
+            1 -> {
+                SectionCard("1. Set Master Password") {
+                    Text(
+                        "Create a backup Master Password (min 8 chars). Next you can keep Master Password or enable Zero-Setup Telegram / Email Partner protection.",
+                        color = FgMuted,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = pass1,
+                        onValueChange = { pass1 = it },
+                        label = { Text("Master Password (min 8 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pass2,
+                        onValueChange = { pass2 = it },
+                        label = { Text("Confirm Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (recoveryCode.isNotEmpty()) {
+                        Card(colors = CardDefaults.cardColors(containerColor = FgBg)) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("SAVE THIS EMERGENCY RECOVERY CODE OFFLINE:", color = FgAmber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Text(recoveryCode, color = FgText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                TextButton(onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("FocusGuard Recovery Code", recoveryCode))
+                                }) {
+                                    Text("Copy Recovery Code", color = FgTeal)
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { step = 2; errorMsg = "" },
+                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("I Saved My Recovery Code -> Next")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (pass1.length < 8) {
+                                    errorMsg = "Password must be at least 8 characters."
+                                } else if (pass1 != pass2) {
+                                    errorMsg = "Passwords do not match."
+                                } else {
+                                    errorMsg = ""
+                                    recoveryCode = repo.initializeMasterPassword(pass1)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save Password & Generate Recovery Code")
+                        }
+                    }
+                }
+            }
+
+            2 -> {
+                SectionCard("2. Choose Uninstall Protection Mode") {
+                    Text(
+                        "Pick how unlocking settings & uninstalling will be protected. Later, changing protection modes requires unlocking with your active mode.",
+                        color = FgMuted,
+                        fontSize = 13.sp
+                    )
+                    PartnerSetupWidget(
+                        config = config,
+                        unlocked = true,
+                        repo = repo,
+                        onNotify = { msg, err ->
+                            errorMsg = if (err) msg else ""
+                            onNotify(msg, err)
+                        }
+                    )
+                    Button(
+                        onClick = { step = 3; errorMsg = "" },
+                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Continue to Android Permissions ->")
+                    }
+                }
+            }
+
+            else -> {
+                SectionCard("3. Grant Shield Permissions") {
+                    PermissionsCardBody()
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            repo.completeOnboarding()
+                            runCatching { UsageMonitorService.start(context) }
+                            onNotify("FocusGuard setup complete & locked!", false)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Finish & Activate FocusGuard", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewTab(
+    config: FocusConfig,
+    unlocked: Boolean,
+    tick: Int,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val status = remember(config, tick) { SchedulerEngine.evaluateActiveState(config) }
+
+    SectionCard("Focus Shield Status") {
+        Text(
+            text = if (status.active) "BLOCKING ACTIVE" else "SHIELD IDLE (ARMED)",
+            color = if (status.active) FgDanger else FgTeal,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp
+        )
+        if (status.active) {
+            val endTxt = SchedulerEngine.formatTimestamp12h(status.endsAtMs)
+            Text("${status.reasonLabel} • Until $endTxt", color = FgText, fontSize = 14.sp)
+            if (unlocked && (config.quickLockUntilMs > System.currentTimeMillis() || config.usageLockUntilMs > System.currentTimeMillis())) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching { repo.cancelActiveLockouts() }
+                            .onSuccess { onNotify("Active lockout cancelled.", false) }
+                            .onFailure { onNotify(it.message ?: "Error", true) }
+                    },
+                    border = BorderStroke(1.dp, FgDanger)
+                ) {
+                    Text("End Active Lockout", color = FgDanger)
+                }
+            }
+        } else {
+            Text(
+                "${config.schedules.count { it.enabled }} schedules • ${config.usageLockouts.count { it.enabled }} usage caps • ${config.blockedDomains.size} sites • ${config.blockedPackages.size} apps",
+                color = FgMuted,
+                fontSize = 13.sp
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text("Quick Regular Lockout (No OTP needed):", color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("25m" to 25, "50m" to 50, "2h" to 120).forEach { (label, mins) ->
+                Button(
+                    onClick = {
+                        repo.startRegularLockout(System.currentTimeMillis() + mins * 60_000L)
+                        runCatching { UsageMonitorService.start(context) }
+                        onNotify("Regular Lockout started for $label!", false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    SectionCard("Android Shield Permissions") {
+        PermissionsCardBody()
+    }
+}
+
+@Composable
+private fun PermissionsCardBody() {
+    val context = LocalContext.current
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val accOk = remember(refreshKey) { PermissionHelper.isAccessibilityEnabled(context) }
+    val usageOk = remember(refreshKey) { PermissionHelper.isUsageAccessGranted(context) }
+    val adminOk = remember(refreshKey) { PermissionHelper.isDeviceAdminActive(context) }
+
+    PermRow("Accessibility Blocker (Apps, Web, YouTube)", accOk) {
+        PermissionHelper.openAccessibilitySettings(context)
+        refreshKey++
+    }
+    PermRow("Usage Access (Usage-Based Lockouts)", usageOk) {
+        PermissionHelper.openUsageAccessSettings(context)
+        refreshKey++
+    }
+    PermRow("Device Admin (Uninstall Protection)", adminOk) {
+        PermissionHelper.requestDeviceAdmin(context)
+        refreshKey++
+    }
+    TextButton(onClick = { refreshKey++ }) {
+        Text("Refresh Permission Status", color = FgTeal, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun PermRow(label: String, granted: Boolean, onFix: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = FgText, fontSize = 13.sp)
+            Text(
+                if (granted) "Active" else "Not enabled",
+                color = if (granted) FgTeal else FgAmber,
+                fontSize = 11.sp
+            )
+        }
+        if (!granted) {
+            OutlinedButton(onClick = onFix, border = BorderStroke(1.dp, FgAmber)) {
+                Text("Enable", color = FgAmber, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LockoutsTab(
+    config: FocusConfig,
+    unlocked: Boolean,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var customHours by remember { mutableStateOf("1") }
+    var customMins by remember { mutableStateOf("30") }
+    var untilDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var untilHour12 by remember { mutableStateOf("10") }
+    var untilMin by remember { mutableStateOf("00") }
+    var untilAmPm by remember { mutableStateOf("PM") }
+
+    SectionCard("Regular Lockout (Lock Now / Until Time)") {
+        Text("Starts immediately without Partner OTP.", color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("25m" to 25, "50m" to 50, "2h" to 120, "4h" to 240).forEach { (label, mins) ->
+                Button(
+                    onClick = {
+                        repo.startRegularLockout(System.currentTimeMillis() + mins * 60_000L)
+                        runCatching { UsageMonitorService.start(context) }
+                        onNotify("Locked for $label!", false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(label, fontSize = 12.sp)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = customHours,
+                onValueChange = { customHours = it.filter(Char::isDigit).take(2) },
+                label = { Text("Hours") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = customMins,
+                onValueChange = { customMins = it.filter(Char::isDigit).take(2) },
+                label = { Text("Mins") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    val totalMins = (customHours.toIntOrNull() ?: 0) * 60 + (customMins.toIntOrNull() ?: 0)
+                    if (totalMins !in 1..4320) {
+                        onNotify("Enter between 1 min and 72 hours.", true)
+                    } else {
+                        repo.startRegularLockout(System.currentTimeMillis() + totalMins * 60_000L)
+                        runCatching { UsageMonitorService.start(context) }
+                        onNotify("Regular Lockout started (${totalMins}m)!", false)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("Start")
+            }
+        }
+
+        Text("Or Lock Until Date & 12-Hour Time:", color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = untilDate,
+                onValueChange = { untilDate = it },
+                label = { Text("YYYY-MM-DD") },
+                modifier = Modifier.weight(1.6f)
+            )
+            OutlinedTextField(
+                value = untilHour12,
+                onValueChange = { untilHour12 = it.filter(Char::isDigit).take(2) },
+                label = { Text("Hr") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(0.7f)
+            )
+            OutlinedTextField(
+                value = untilMin,
+                onValueChange = { untilMin = it.filter(Char::isDigit).take(2) },
+                label = { Text("Min") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(0.7f)
+            )
+            FilterChip(
+                selected = true,
+                onClick = { untilAmPm = if (untilAmPm == "AM") "PM" else "AM" },
+                label = { Text(untilAmPm) }
+            )
+        }
+        Button(
+            onClick = {
+                runCatching {
+                    val d = LocalDate.parse(untilDate.trim())
+                    val minOfDay = parse12hToMinute(untilHour12, untilMin, untilAmPm)
+                    val targetMs = LocalDateTime.of(d.year, d.monthValue, d.dayOfMonth, minOfDay / 60, minOfDay % 60)
+                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    repo.startRegularLockout(targetMs)
+                    UsageMonitorService.start(context)
+                    onNotify("Locked until ${SchedulerEngine.formatTimestamp12h(targetMs)}!", false)
+                }.onFailure { onNotify(it.message ?: "Invalid date or time.", true) }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Lock Until Specified Time")
+        }
+    }
+
+    // Usage-Based Lockouts
+    var uName by remember { mutableStateOf("") }
+    var uScope by remember { mutableStateOf(UsageScope.DISTRACTING_APPS) }
+    var uLimit by remember { mutableStateOf("20") }
+    var uWindow by remember { mutableStateOf("60") }
+    var uLock by remember { mutableStateOf("30") }
+    var uActiveMode by remember { mutableStateOf(ActiveMode.ALWAYS) }
+    var uDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
+    var uStartDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var uEndDate by remember { mutableStateOf(LocalDate.now().plusDays(6).toString()) }
+    var uRepeatMonthly by remember { mutableStateOf(false) }
+
+    SectionCard("Usage-Based Lockouts (Add Without OTP)") {
+        OutlinedTextField(
+            value = uName,
+            onValueChange = { uName = it },
+            label = { Text("Rule Name (e.g. Social Media Cap)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UsageScope.entries.forEach { sc ->
+                FilterChip(
+                    selected = uScope == sc,
+                    onClick = { uScope = sc },
+                    label = { Text(if (sc == UsageScope.DISTRACTING_APPS) "Distracting Apps" else "All Browsers") }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = uLimit,
+                onValueChange = { uLimit = it.filter(Char::isDigit).take(3) },
+                label = { Text("Limit (m)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = uWindow,
+                onValueChange = { uWindow = it.filter(Char::isDigit).take(4) },
+                label = { Text("Window (m)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = uLock,
+                onValueChange = { uLock = it.filter(Char::isDigit).take(4) },
+                label = { Text("Lock (m)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                ActiveMode.ALWAYS to "Every Day",
+                ActiveMode.WEEKLY to "Weekdays",
+                ActiveMode.DATE_RANGE to "Date/Monthday"
+            ).forEach { (mode, lbl) ->
+                FilterChip(selected = uActiveMode == mode, onClick = { uActiveMode = mode }, label = { Text(lbl, fontSize = 11.sp) })
+            }
+        }
+        if (uActiveMode == ActiveMode.WEEKLY) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                DAY_LABELS.forEachIndexed { idx, lbl ->
+                    FilterChip(
+                        selected = uDays.contains(idx),
+                        onClick = { uDays = if (uDays.contains(idx)) uDays - idx else uDays + idx },
+                        label = { Text(lbl, fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+        if (uActiveMode == ActiveMode.DATE_RANGE) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = uStartDate, onValueChange = { uStartDate = it }, label = { Text("Start YYYY-MM-DD") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = uEndDate, onValueChange = { uEndDate = it }, label = { Text("End YYYY-MM-DD") }, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = uRepeatMonthly, onCheckedChange = { uRepeatMonthly = it })
+                Text("Repeat these monthdays every month", color = FgText, fontSize = 13.sp)
+            }
+        }
+        Button(
+            onClick = {
+                val lim = uLimit.toIntOrNull() ?: 20
+                val win = uWindow.toIntOrNull() ?: 60
+                val lck = uLock.toIntOrNull() ?: 30
+                repo.addUsageLockout(
+                    UsageLockoutRule(
+                        name = uName.ifBlank { "Usage Cap" },
+                        scope = uScope,
+                        limitMinutes = lim.coerceIn(1, 720),
+                        windowMinutes = win.coerceIn(5, 1440),
+                        lockoutMinutes = lck.coerceIn(1, 1440),
+                        activeMode = uActiveMode,
+                        days = uDays,
+                        startDate = uStartDate.trim(),
+                        endDate = uEndDate.trim(),
+                        repeatMonthly = uRepeatMonthly
+                    )
+                )
+                uName = ""
+                onNotify("Usage-Based Lockout added!", false)
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("+ Add Usage-Based Lockout")
+        }
+
+        config.usageLockouts.forEach { rule ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FgBg, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(rule.name, color = FgText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    val scopeTxt = if (rule.scope == UsageScope.DISTRACTING_APPS) "Distracting Apps" else "All Browsers"
+                    val modeTxt = when (rule.activeMode) {
+                        ActiveMode.ALWAYS -> "Every Day"
+                        ActiveMode.WEEKLY -> rule.days.sorted().joinToString(",") { DAY_LABELS[it] }
+                        ActiveMode.DATE_RANGE -> if (rule.repeatMonthly) "Monthly (${rule.startDate.takeLast(2)}-${rule.endDate.takeLast(2)})" else "${rule.startDate} to ${rule.endDate}"
+                    }
+                    Text("$scopeTxt • >${rule.limitMinutes}m in ${rule.windowMinutes}m -> Lock ${rule.lockoutMinutes}m • $modeTxt", color = FgMuted, fontSize = 11.sp)
+                }
+                IconButton(onClick = {
+                    runCatching { repo.removeUsageLockout(rule.id) }
+                        .onSuccess { onNotify("Removed ${rule.name}.", false) }
+                        .onFailure { onNotify(it.message ?: "Unlock required to delete.", true) }
+                }) {
+                    Icon(Icons.Default.Delete, "Delete", tint = if (unlocked) FgDanger else FgMuted)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SchedulesTab(
+    config: FocusConfig,
+    unlocked: Boolean,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf(ScheduleType.WEEKLY) }
+    var days by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
+    var startDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var endDate by remember { mutableStateOf(LocalDate.now().plusDays(6).toString()) }
+    var repeatMonthly by remember { mutableStateOf(false) }
+    var startHr by remember { mutableStateOf("10") }
+    var startMin by remember { mutableStateOf("00") }
+    var startAmPm by remember { mutableStateOf("AM") }
+    var endHr by remember { mutableStateOf("1") }
+    var endMin by remember { mutableStateOf("00") }
+    var endAmPm by remember { mutableStateOf("PM") }
+
+    SectionCard("Add Schedule (12-Hour Time, No OTP Needed)") {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Schedule Name (e.g. Exam Study)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = type == ScheduleType.WEEKLY, onClick = { type = ScheduleType.WEEKLY }, label = { Text("Weekly Days") })
+            FilterChip(selected = type == ScheduleType.DATE_RANGE, onClick = { type = ScheduleType.DATE_RANGE }, label = { Text("Date / Monthday Range") })
+        }
+
+        if (type == ScheduleType.WEEKLY) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                DAY_LABELS.forEachIndexed { idx, lbl ->
+                    FilterChip(
+                        selected = days.contains(idx),
+                        onClick = { days = if (days.contains(idx)) days - idx else days + idx },
+                        label = { Text(lbl, fontSize = 11.sp) }
+                    )
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = startDate, onValueChange = { startDate = it }, label = { Text("Start YYYY-MM-DD") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = endDate, onValueChange = { endDate = it }, label = { Text("End YYYY-MM-DD") }, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = repeatMonthly, onCheckedChange = { repeatMonthly = it })
+                Text("Repeat every month (e.g. Day 13 - 19)", color = FgText, fontSize = 13.sp)
+            }
+        }
+
+        Text("Start Time (12h):", color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = startHr, onValueChange = { startHr = it.filter(Char::isDigit).take(2) }, label = { Text("Hr") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = startMin, onValueChange = { startMin = it.filter(Char::isDigit).take(2) }, label = { Text("Min") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            FilterChip(selected = true, onClick = { startAmPm = if (startAmPm == "AM") "PM" else "AM" }, label = { Text(startAmPm) })
+        }
+        Text("End Time (12h):", color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = endHr, onValueChange = { endHr = it.filter(Char::isDigit).take(2) }, label = { Text("Hr") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = endMin, onValueChange = { endMin = it.filter(Char::isDigit).take(2) }, label = { Text("Min") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            FilterChip(selected = true, onClick = { endAmPm = if (endAmPm == "AM") "PM" else "AM" }, label = { Text(endAmPm) })
+        }
+
+        Button(
+            onClick = {
+                runCatching {
+                    val sm = parse12hToMinute(startHr, startMin, startAmPm)
+                    val em = parse12hToMinute(endHr, endMin, endAmPm)
+                    if (type == ScheduleType.DATE_RANGE) {
+                        LocalDate.parse(startDate.trim())
+                        if (endDate.isNotBlank()) LocalDate.parse(endDate.trim())
+                    }
+                    repo.addSchedule(
+                        ScheduleRule(
+                            name = name.ifBlank { "Study Window" },
+                            type = type,
+                            days = days,
+                            startDate = startDate.trim(),
+                            endDate = endDate.trim().ifBlank { startDate.trim() },
+                            repeatMonthly = repeatMonthly,
+                            startMinute = sm,
+                            endMinute = em
+                        )
+                    )
+                    name = ""
+                    onNotify("Schedule added!", false)
+                }.onFailure { onNotify(it.message ?: "Invalid schedule input.", true) }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("+ Add Schedule")
+        }
+    }
+
+    SectionCard("Active Schedules (${config.schedules.size})") {
+        if (config.schedules.isEmpty()) {
+            Text("No schedules added yet.", color = FgMuted, fontSize = 13.sp)
+        }
+        config.schedules.forEach { s ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FgBg, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.name, color = FgText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    val rangeTxt = "${SchedulerEngine.formatMinute12h(s.startMinute)} - ${SchedulerEngine.formatMinute12h(s.endMinute)}"
+                    val whenTxt = if (s.type == ScheduleType.WEEKLY) {
+                        s.days.sorted().joinToString(", ") { DAY_LABELS[it] }
+                    } else if (s.repeatMonthly) {
+                        "Every month: Day ${s.startDate.takeLast(2)} - ${s.endDate.takeLast(2)}"
+                    } else {
+                        "${s.startDate} to ${s.endDate}"
+                    }
+                    Text("$rangeTxt • $whenTxt", color = FgMuted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = s.enabled,
+                    onCheckedChange = { checked ->
+                        runCatching { repo.toggleSchedule(s.id, checked) }
+                            .onFailure { onNotify(it.message ?: "Unlock required to pause schedule.", true) }
+                    }
+                )
+                IconButton(onClick = {
+                    runCatching { repo.removeSchedule(s.id) }
+                        .onSuccess { onNotify("Deleted schedule.", false) }
+                        .onFailure { onNotify(it.message ?: "Unlock required to delete.", true) }
+                }) {
+                    Icon(Icons.Default.Delete, "Delete", tint = if (unlocked) FgDanger else FgMuted)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BlockingTab(
+    config: FocusConfig,
+    unlocked: Boolean,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    var domainInput by remember { mutableStateOf("") }
+    var pkgInput by remember { mutableStateOf("") }
+    var ytInput by remember { mutableStateOf("") }
+
+    SectionCard("Blocked Websites (${config.blockedDomains.size})") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = domainInput,
+                onValueChange = { domainInput = it },
+                label = { Text("Domain (e.g. twitch.tv)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    runCatching { repo.addBlockedDomain(domainInput) }
+                        .onSuccess { domainInput = ""; onNotify("Website added!", false) }
+                        .onFailure { onNotify(it.message ?: "Invalid domain.", true) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("+ Add")
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            config.blockedDomains.forEach { d ->
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        runCatching { repo.removeBlockedDomain(d) }
+                            .onSuccess { onNotify("Removed $d.", false) }
+                            .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
+                    },
+                    label = { Text("$d  ×", fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(labelColor = if (unlocked) FgText else FgMuted)
+                )
+            }
+        }
+    }
+
+    SectionCard("Blocked Distracting Apps (${config.blockedPackages.size})") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = pkgInput,
+                onValueChange = { pkgInput = it },
+                label = { Text("Package (e.g. com.snapchat.android)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    runCatching { repo.addBlockedPackage(pkgInput) }
+                        .onSuccess { pkgInput = ""; onNotify("App blocked!", false) }
+                        .onFailure { onNotify(it.message ?: "Invalid package.", true) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("+ Add")
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            config.blockedPackages.forEach { p ->
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        runCatching { repo.removeBlockedPackage(p) }
+                            .onSuccess { onNotify("Removed $p.", false) }
+                            .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
+                    },
+                    label = { Text("$p  ×", fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+
+    SectionCard("YouTube Educational-Only Mode") {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Enable YouTube Filter during Focus", color = FgText, fontSize = 13.sp)
+            Switch(
+                checked = config.youtube.enabled,
+                onCheckedChange = {
+                    runCatching { repo.updateYoutubeFlags(enabled = it) }
+                        .onFailure { err -> onNotify(err.message ?: "Unlock required.", true) }
+                }
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Block YouTube Shorts", color = FgText, fontSize = 13.sp)
+            Switch(
+                checked = config.youtube.blockShorts,
+                onCheckedChange = {
+                    runCatching { repo.updateYoutubeFlags(blockShorts = it) }
+                        .onFailure { err -> onNotify(err.message ?: "Unlock required.", true) }
+                }
+            )
+        }
+        OutlinedTextField(
+            value = ytInput,
+            onValueChange = { ytInput = it },
+            label = { Text("Channel name or @handle (e.g. 3Blue1Brown)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    runCatching { repo.addYoutubeWhitelist(ytInput) }
+                        .onSuccess { ytInput = ""; onNotify("Whitelisted channel added!", false) }
+                        .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("+ Whitelist")
+            }
+            Button(
+                onClick = {
+                    runCatching { repo.addYoutubeBlocklist(ytInput) }
+                        .onSuccess { ytInput = ""; onNotify("Blocked channel added!", false) }
+                        .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("+ Block Channel")
+            }
+        }
+        Text("Approved Educational Channels (${config.youtube.whitelistedChannels.size}):", color = FgMuted, fontSize = 12.sp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            config.youtube.whitelistedChannels.forEach { ch ->
+                FilterChip(
+                    selected = true,
+                    onClick = {
+                        runCatching { repo.removeYoutubeWhitelist(ch) }
+                            .onSuccess { onNotify("Removed $ch.", false) }
+                            .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
+                    },
+                    label = { Text("$ch  ×", fontSize = 11.sp) }
+                )
+            }
+        }
+        if (config.youtube.blockedChannels.isNotEmpty()) {
+            Text("Explicitly Blocked Channels:", color = FgMuted, fontSize = 12.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                config.youtube.blockedChannels.forEach { ch ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            runCatching { repo.removeYoutubeBlocklist(ch) }
+                                .onSuccess { onNotify("Removed $ch.", false) }
+                                .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
+                        },
+                        label = { Text("$ch  ×", fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldTab(
+    config: FocusConfig,
+    unlocked: Boolean,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit,
+    onRequireUnlock: () -> Unit
+) {
+    val context = LocalContext.current
+
+    SectionCard("Uninstall & Settings Protection Mode") {
+        val activeTxt = when (config.partner.mode) {
+            ProtectionMode.MASTER_PASSWORD -> "Active: Master Password"
+            ProtectionMode.TELEGRAM -> "Active: Telegram Partner (${config.partner.partnerName}, ${SecurityManager.maskChatId(config.partner.target)})"
+            ProtectionMode.EMAIL -> "Active: Email Partner (${config.partner.partnerName}, ${SecurityManager.maskEmail(config.partner.target)})"
+        }
+        Text(activeTxt, color = FgTeal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        if (!unlocked) {
+            Text("Unlock with your currently active mode to switch protection modes or disable uninstall shield.", color = FgMuted, fontSize = 12.sp)
+            Button(
+                onClick = onRequireUnlock,
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("Unlock to Change Protection Mode")
+            }
+        } else {
+            PartnerSetupWidget(config = config, unlocked = unlocked, repo = repo, onNotify = onNotify)
+        }
+    }
+
+    SectionCard("Device Admin Uninstall Shield & Emergency Escape") {
+        val adminActive = PermissionHelper.isDeviceAdminActive(context)
+        Text(
+            if (adminActive) "Device Admin Uninstall Protection: ENABLED" else "Device Admin Uninstall Protection: NOT ENABLED",
+            color = if (adminActive) FgTeal else FgAmber,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!adminActive) {
+                Button(
+                    onClick = { PermissionHelper.requestDeviceAdmin(context) },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("Enable Uninstall Shield")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        if (!unlocked) {
+                            onNotify("Unlock FocusGuard first before disabling Uninstall Protection.", true)
+                            onRequireUnlock()
+                        } else {
+                            PermissionHelper.deactivateDeviceAdmin(context)
+                            onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
+                        }
+                    },
+                    border = BorderStroke(1.dp, FgDanger)
+                ) {
+                    Text("Deactivate for Uninstall", color = FgDanger)
+                }
+            }
+        }
+
+        if (config.partner.isPartnerActive()) {
+            Spacer(Modifier.height(6.dp))
+            if (config.partner.emergencyUnlockAt > System.currentTimeMillis()) {
+                Text(
+                    "72h Emergency Escape active — unlocks at ${SchedulerEngine.formatTimestamp12h(config.partner.emergencyUnlockAt)}",
+                    color = FgAmber,
+                    fontSize = 12.sp
+                )
+                OutlinedButton(onClick = {
+                    repo.cancelEmergencyEscape()
+                    onNotify("Emergency Escape cancelled.", false)
+                }) {
+                    Text("Cancel Emergency Escape", color = FgTeal)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        repo.startEmergencyEscape()
+                        onNotify("72-hour Emergency Escape started (partner alerted).", false)
+                    },
+                    border = BorderStroke(1.dp, FgAmber)
+                ) {
+                    Text("Start 72h Emergency Escape", color = FgAmber)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartnerSetupWidget(
+    config: FocusConfig,
+    unlocked: Boolean,
+    repo: ConfigRepository,
+    onNotify: (String, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedMode by remember(config.partner.mode) { mutableStateOf(config.partner.mode) }
+    var partnerName by remember { mutableStateOf(config.partner.partnerName) }
+    var emailInput by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var awaitingVerify by remember { mutableStateOf(false) }
+    var pairStart by remember { mutableStateOf<PairStartResult?>(null) }
+    var pairStatus by remember { mutableStateOf<PairStatusResult?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            ProtectionMode.MASTER_PASSWORD to "Master Pass",
+            ProtectionMode.TELEGRAM to "Telegram",
+            ProtectionMode.EMAIL to "Email"
+        ).forEach { (m, lbl) ->
+            FilterChip(
+                selected = selectedMode == m,
+                onClick = { selectedMode = m; awaitingVerify = false },
+                label = { Text(lbl, fontSize = 12.sp) }
+            )
+        }
+    }
+
+    when (selectedMode) {
+        ProtectionMode.MASTER_PASSWORD -> {
+            if (config.partner.isPartnerActive()) {
+                Button(
+                    onClick = {
+                        runCatching { repo.switchToMasterPassword() }
+                            .onSuccess { onNotify("Switched protection to Master Password.", false) }
+                            .onFailure { onNotify(it.message ?: "Error", true) }
+                    },
+                    enabled = unlocked && !busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText)
+                ) {
+                    Text("Switch to Master Password")
+                }
+            } else {
+                Text("Master Password is active. No partner setup needed.", color = FgMuted, fontSize = 12.sp)
+            }
+        }
+
+        ProtectionMode.TELEGRAM -> {
+            Text(
+                "Zero-Setup Telegram: generate a 1-click invite link and share it with your partner. No @BotFather needed!",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
+            OutlinedTextField(
+                value = partnerName,
+                onValueChange = { partnerName = it },
+                label = { Text("Partner Name (e.g. Friend / Sibling)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { RelayClient.startTelegramPair(config.partner.relayUrl) }
+                            }
+                            busy = false
+                            res.onSuccess {
+                                pairStart = it
+                                pairStatus = null
+                                onNotify("Invite link ready! Share it with your partner.", false)
+                            }.onFailure { onNotify(it.message ?: "Relay error.", true) }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("1. Generate Link")
+                }
+                val invite = pairStart?.inviteUrl
+                if (invite != null) {
+                    OutlinedButton(onClick = { PermissionHelper.shareInviteLink(context, invite) }) {
+                        Text("Share Link", color = FgTeal)
+                    }
+                }
+            }
+            pairStart?.let { ps ->
+                Text(ps.inviteUrl, color = FgTeal, fontSize = 12.sp)
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { RelayClient.checkTelegramPair(config.partner.relayUrl, ps.pairCode) }
+                            }
+                            busy = false
+                            res.onSuccess { st ->
+                                if (!st.paired) {
+                                    onNotify("Partner has not tapped Start on the link yet.", true)
+                                } else {
+                                    pairStatus = st
+                                    if (partnerName.isBlank()) partnerName = st.name
+                                    busy = true
+                                    val sendRes = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            repo.startPartnerSetup(
+                                                ProtectionMode.TELEGRAM,
+                                                partnerName.ifBlank { st.name },
+                                                st.chatId,
+                                                st.partnerToken
+                                            )
+                                        }
+                                    }
+                                    busy = false
+                                    sendRes.onSuccess { msg ->
+                                        awaitingVerify = true
+                                        onNotify(msg, false)
+                                    }.onFailure { onNotify(it.message ?: "Failed to send OTP.", true) }
+                                }
+                            }.onFailure { onNotify(it.message ?: "Check failed.", true) }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("2. Check Partner Connected & Send Code")
+                }
+            }
+            if (awaitingVerify) {
+                OtpVerifyRow(otpCode, { otpCode = it }, busy) {
+                    runCatching { repo.confirmPartnerSetup(otpCode) }
+                        .onSuccess {
+                            otpCode = ""
+                            awaitingVerify = false
+                            onNotify("Zero-Setup Telegram Partner Lock Activated!", false)
+                        }
+                        .onFailure { onNotify(it.message ?: "Verification failed.", true) }
+                }
+            }
+        }
+
+        ProtectionMode.EMAIL -> {
+            Text(
+                "Zero-Setup Email: enter only your partner's email address once — no API keys or App Passwords needed!",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text("Partner Email Address") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = partnerName,
+                onValueChange = { partnerName = it },
+                label = { Text("Partner Name (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                repo.startPartnerSetup(ProtectionMode.EMAIL, partnerName, emailInput)
+                            }
+                        }
+                        busy = false
+                        res.onSuccess { msg ->
+                            awaitingVerify = true
+                            onNotify(msg, false)
+                        }.onFailure { onNotify(it.message ?: "Email send failed.", true) }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Send 6-Digit Test Code")
+            }
+            if (awaitingVerify) {
+                OtpVerifyRow(otpCode, { otpCode = it }, busy) {
+                    runCatching { repo.confirmPartnerSetup(otpCode) }
+                        .onSuccess {
+                            otpCode = ""
+                            awaitingVerify = false
+                            onNotify("Zero-Setup Email Partner Lock Activated!", false)
+                        }
+                        .onFailure { onNotify(it.message ?: "Verification failed.", true) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OtpVerifyRow(
+    code: String,
+    onCodeChange: (String) -> Unit,
+    busy: Boolean,
+    onConfirm: () -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = code,
+            onValueChange = { onCodeChange(it.filter(Char::isDigit).take(6)) },
+            label = { Text("6-Digit Code") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        Button(
+            enabled = !busy && code.length == 6,
+            onClick = onConfirm,
+            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+        ) {
+            Text("Verify")
+        }
+    }
+}
+
+@Composable
+private fun UnlockDialog(
+    config: FocusConfig,
+    repo: ConfigRepository,
+    onDismiss: () -> Unit,
+    onSuccess: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val partnerMode = config.partner.isPartnerActive()
+    var useRecovery by remember { mutableStateOf(false) }
+    var secret by remember { mutableStateOf("") }
+    var infoMsg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FgSurface,
+        title = {
+            Text(
+                if (useRecovery) "Unlock with Recovery Code"
+                else if (partnerMode) "Unlock via ${if (config.partner.mode == ProtectionMode.TELEGRAM) "Telegram" else "Email"} Partner OTP"
+                else "Unlock with Master Password",
+                color = FgText
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (partnerMode && !useRecovery) {
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { repo.requestActivePartnerOtp("unlock") }
+                                }
+                                busy = false
+                                infoMsg = res.getOrElse { it.message ?: "Failed to send OTP." }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Send 6-Digit Code to Partner")
+                    }
+                }
+                if (infoMsg.isNotEmpty()) {
+                    Text(infoMsg, color = FgAmber, fontSize = 12.sp)
+                }
+                OutlinedTextField(
+                    value = secret,
+                    onValueChange = { secret = it },
+                    label = {
+                        Text(
+                            if (useRecovery) "24-Char Recovery Code"
+                            else if (partnerMode) "Enter 6-Digit Code"
+                            else "Master Password"
+                        )
+                    },
+                    visualTransformation = if (!partnerMode && !useRecovery) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = { useRecovery = !useRecovery; secret = ""; infoMsg = "" }) {
+                    Text(
+                        if (useRecovery) "Use Active Protection Mode instead" else "Use Emergency Recovery Code",
+                        color = FgTeal,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    runCatching { repo.unlock(secret, useRecoveryCode = useRecovery) }
+                        .onSuccess { onSuccess(it) }
+                        .onFailure { infoMsg = it.message ?: "Unlock failed." }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("Unlock")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = FgMuted) }
+        }
+    )
+}
+
+@Composable
+private fun SectionCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FgSurface),
+        border = BorderStroke(1.dp, FgBorder),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(title, color = FgText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            content()
+        }
+    }
+}
+
+private fun parse12hToMinute(hrStr: String, minStr: String, amPm: String): Int {
+    val h12 = hrStr.toIntOrNull() ?: throw IllegalArgumentException("Invalid hour (1-12).")
+    val m = minStr.toIntOrNull() ?: 0
+    require(h12 in 1..12 && m in 0..59) { "Enter a valid 12-hour time (1-12 and 00-59)." }
+    val h24 = when {
+        amPm == "AM" && h12 == 12 -> 0
+        amPm == "PM" && h12 != 12 -> h12 + 12
+        else -> h12
+    }
+    return h24 * 60 + m
+}

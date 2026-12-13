@@ -1,0 +1,122 @@
+package com.focusguard.app.ui
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.focusguard.app.core.SchedulerEngine
+import com.focusguard.app.ui.theme.FgBg
+import com.focusguard.app.ui.theme.FgMuted
+import com.focusguard.app.ui.theme.FgSurface
+import com.focusguard.app.ui.theme.FgTeal
+import com.focusguard.app.ui.theme.FgText
+import com.focusguard.app.ui.theme.FocusGuardTheme
+
+class BlockedActivity : ComponentActivity() {
+
+    companion object {
+        const val EXTRA_TARGET = "extra_target"
+        const val EXTRA_REASON = "extra_reason"
+        const val EXTRA_ENDS_AT_MS = "extra_ends_at_ms"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val target = intent.getStringExtra(EXTRA_TARGET) ?: "Distraction"
+        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Focus Mode Active"
+        val endsAtMs = intent.getLongExtra(EXTRA_ENDS_AT_MS, 0L)
+        val endLabel = if (endsAtMs > 0L) SchedulerEngine.formatTimestamp12h(endsAtMs) else ""
+
+        setContent {
+            FocusGuardTheme {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(FgBg)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = FgSurface),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "FocusGuard Shield",
+                                tint = FgTeal,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = "Stay Focused",
+                                color = FgText,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Blocked: $target",
+                                color = FgTeal,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (endLabel.isNotEmpty()) "$reason • Until $endLabel" else reason,
+                                color = FgMuted,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(24.dp))
+                            Button(
+                                onClick = {
+                                    val home = Intent(Intent.ACTION_MAIN).apply {
+                                        addCategory(Intent.CATEGORY_HOME)
+                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                    }
+                                    startActivity(home)
+                                    finish()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Return to Home", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

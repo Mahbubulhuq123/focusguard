@@ -42,6 +42,25 @@ Open **FocusGuard → Shield & System → Protection Mode** (or the first-run on
 - **Balanced Anti-Tamper Protection:** `NT AUTHORITY\SYSTEM` Windows Service + 1-minute watchdog task, HKLM browser policies (DoH off, Incognito/Guest disabled, `*/extensions` blocked), 45s fail-closed extension heartbeat YouTube guard, clock-tamper detection, and HMAC config integrity checks — while keeping Terminal, PowerShell, Task Manager, and DevTools usable for work.
 - **1-Click In-App Self-Update & Tools:** Update silently from **Shield & System → Update FocusGuard Now** (or `Update-FocusGuard.cmd`), export/import offline JSON backups, and run **`Check-FocusGuard.cmd`** (`FocusGuard Doctor`) for health diagnostics.
 
+## Android App (`android/`)
+
+FocusGuard also includes a native **Kotlin + Jetpack Compose** Android app (Android 8.0+ / `minSdk 26`) sharing the exact same **Zero-Setup Cloudflare OTP Relay**:
+
+- **Install Universal APK (All Architectures):** Download `FocusGuard-Android-v1.0.0-universal.apk` from the GitHub **Releases** page and sideload it on your Android phone (enable *Install unknown apps* if prompted). One single universal APK supports **all 4 Android CPU architectures** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) on Android 8.0+.
+- **Android 13 / 14 / 15 ("Restricted setting" fix):** When enabling Accessibility for a sideloaded APK, Android may show *"Restricted setting"*. Open **Settings → Apps → FocusGuard → `⋮` (top-right menu) → Allow restricted settings**, then return and turn on **FocusGuard Blocker Shield** in Accessibility.
+- **Battery Optimization Tip:** On Xiaomi, Samsung, Realme, or Oppo phones, set FocusGuard's battery setting to **Unrestricted** so background schedules and usage lockouts stay active.
+- **Features:**
+  - **Zero-Setup Protection Modes:** Master Password, 1-Click Telegram Invite Link (with Android Share Sheet), or 1-Field Email Partner OTP — switching protection modes requires unlocking with your active mode.
+  - **App, Browser & YouTube Blocking (`AccessibilityService`):** Blocks distracting apps, blocked domains in Chrome/Brave/Edge/Firefox/Samsung Internet, YouTube Shorts, and non-whitelisted YouTube channels during focus windows.
+  - **Regular & Usage-Based Lockouts (`UsageStatsManager`):** Quick presets, custom duration, Lock Until Date & 12h Time, and automatic Usage-Based Lockouts with `Every Day`, `Weekdays`, or `Date / Monthday Range` (+ `Repeat every month`).
+  - **Uninstall Protection (`DeviceAdminReceiver` + Settings Tamper Guard):** Prevents uninstalling FocusGuard or disabling Accessibility without unlocking first, and alerts your Accountability Partner.
+- **Build from Source (JDK 21 + Android SDK):**
+  ```powershell
+  cd android
+  .\gradlew.bat testDebugUnitTest assembleRelease
+  ```
+- **Permanent Release Signing (Optional CI Setup for Seamless Future Upgrades):** Add 4 GitHub Actions repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) so every new GitHub Release APK is signed with your permanent key and upgrades in-place without uninstalling.
+
 ## Privacy & Architecture
 
 All schedules, blocked sites, YouTube channels, usage logs, and local keys stay 100% on your PC in `C:\ProgramData\FocusGuard`. The optional Cloudflare OTP Relay only delivers fixed, non-injectable 6-digit approval codes and security notices — it never receives or stores your browsing history, schedules, or settings (temporary Telegram pairing codes expire after 10 minutes).

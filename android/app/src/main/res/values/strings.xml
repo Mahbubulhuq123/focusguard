@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FocusGuard</string>
+    <string name="accessibility_service_label">FocusGuard Blocker Shield</string>
+    <string name="accessibility_service_description">Blocks distracting apps, browser websites, YouTube Shorts/non-educational videos during focus windows, and prevents unauthorized uninstall tampering.</string>
+    <string name="device_admin_label">FocusGuard Uninstall Protection</string>
+    <string name="device_admin_description">Prevents uninstalling FocusGuard without unlocking via your Master Password or Accountability Partner OTP.</string>
+</resources>

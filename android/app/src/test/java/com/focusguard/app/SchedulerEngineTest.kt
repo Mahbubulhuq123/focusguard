@@ -1,0 +1,110 @@
+package com.focusguard.app
+
+import com.focusguard.app.core.SchedulerEngine
+import com.focusguard.app.model.ActiveMode
+import com.focusguard.app.model.FocusConfig
+import com.focusguard.app.model.ScheduleRule
+import com.focusguard.app.model.ScheduleType
+import com.focusguard.app.model.UsageLockoutRule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+
+class SchedulerEngineTest {
+
+    private val utc = ZoneOffset.UTC
+
+    private fun ms(y: Int, mo: Int, d: Int, h: Int, m: Int): Long =
+        LocalDateTime.of(y, mo, d, h, m).toInstant(utc).toEpochMilli()
+
+    @Test
+    fun formatMinute12hCoversMidnightNoonAndAmPm() {
+        assertEquals("12:00 AM", SchedulerEngine.formatMinute12h(0))
+        assertEquals("10:05 AM", SchedulerEngine.formatMinute12h(10 * 60 + 5))
+        assertEquals("12:00 PM", SchedulerEngine.formatMinute12h(12 * 60))
+        assertEquals("1:30 PM", SchedulerEngine.formatMinute12h(13 * 60 + 30))
+        assertEquals("11:59 PM", SchedulerEngine.formatMinute12h(23 * 60 + 59))
+    }
+
+    @Test
+    fun weeklyDaytimeAndOvernightSchedulesWork() {
+        // 2026-12-14 is Monday (index 1)
+        val daytime = ScheduleRule(
+            name = "Morning Study",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1),
+            startMinute = 9 * 60,
+            endMinute = 12 * 60
+        )
+        val overnight = ScheduleRule(
+            name = "Night Block",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1),
+            startMinute = 22 * 60,
+            endMinute = 2 * 60
+        )
+        val cfg = FocusConfig(schedules = listOf(daytime, overnight))
+
+        assertTrue(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 10, 30), utc).active)
+        assertFalse(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 15, 0), utc).active)
+        assertTrue(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 23, 15), utc).active)
+        // Spills over into Tuesday 1:30 AM
+        assertTrue(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 15, 1, 30), utc).active)
+        assertFalse(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 15, 2, 5), utc).active)
+    }
+
+    @Test
+    fun dateRangeAndMonthlyRepeatWorkIncludingShortMonthClamping() {
+        val exactRange = ScheduleRule(
+            name = "Dec Exams",
+            type = ScheduleType.DATE_RANGE,
+            startDate = "2026-12-13",
+            endDate = "2026-12-19",
+            repeatMonthly = false,
+            startMinute = 10 * 60,
+            endMinute = 13 * 60
+        )
+        val monthly = ScheduleRule(
+            name = "Monthly Closing",
+            type = ScheduleType.DATE_RANGE,
+            startDate = "2026-01-28",
+            endDate = "2026-01-31",
+            repeatMonthly = true,
+            startMinute = 14 * 60,
+            endMinute = 16 * 60
+        )
+        val cfg = FocusConfig(schedules = listOf(exactRange, monthly))
+
+        assertTrue(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 15, 11, 0), utc).active)
+        assertFalse(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 20, 11, 0), utc).active)
+        // February 28 matches clamped 28..31 monthly repeat
+        assertTrue(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 2, 28, 15, 0), utc).active)
+        assertFalse(SchedulerEngine.evaluateActiveState(cfg, ms(2026, 2, 27, 15, 0), utc).active)
+    }
+
+    @Test
+    fun regularAndUsageLockoutsActivateAndUsageRuleModesFilterCorrectly() {
+        val now = ms(2026, 12, 15, 12, 0)
+        val cfg = FocusConfig(
+            quickLockUntilMs = now + 30 * 60_000L,
+            usageLockUntilMs = now + 60 * 60_000L,
+            usageLockLabel = "Usage Lockout: Social Cap"
+        )
+        val st = SchedulerEngine.evaluateActiveState(cfg, now, utc)
+        assertTrue(st.active)
+        assertEquals("Usage Lockout: Social Cap", st.reasonLabel)
+
+        val monthlyUsage = UsageLockoutRule(
+            name = "Exam Days Cap",
+            activeMode = ActiveMode.DATE_RANGE,
+            startDate = "2026-12-13",
+            endDate = "2026-12-19",
+            repeatMonthly = true
+        )
+        assertTrue(SchedulerEngine.isUsageRuleActiveNow(monthlyUsage, ms(2027, 1, 15, 9, 0), utc))
+        assertFalse(SchedulerEngine.isUsageRuleActiveNow(monthlyUsage, ms(2027, 1, 22, 9, 0), utc))
+    }
+}
