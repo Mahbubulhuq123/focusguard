@@ -509,7 +509,7 @@ private fun OverviewTab(
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (updateBusy) "Downloading (${updateProgress}%)..." else "Download & Install Update In-App")
+                Text(if (updateBusy) "Downloading (${updateProgress}%)..." else "Download & Install Update")
             }
         }
     }

@@ -918,7 +918,7 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.3.0';
+  let fakeLatest = 'v1.3.1';
   let fakeHasAsset = true;
   const app = createServer({
     dataDir: tmpDir,
