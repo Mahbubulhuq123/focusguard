@@ -14,7 +14,7 @@ const {
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, ClockGuard } = require('./scheduler');
-const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
+const { Enforcer, applyBrowserPolicies, clearBrowserPolicies, hardenAclsAndService, restoreAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
 const { UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
 const {
@@ -352,6 +352,8 @@ function createServer({
       configTampered: stateCache.configTampered,
       shieldLocked: Boolean(cfg.shieldLocked),
       setupCompleted: Boolean(cfg.setupCompleted),
+      uninstallProtectionEnabled: Boolean(cfg.uninstallProtectionEnabled),
+      hasMasterPassword: Boolean(cfg.passwordHash),
       relayConfigured: Boolean(getEffectiveRelayUrl()),
       extensionsUnlockUntil: Number(cfg.extensionsUnlockUntil || 0),
       selfUpdateAvailable: true,
@@ -897,30 +899,125 @@ function createServer({
       }
 
       // Uninstall authenticates directly with Partner OTP (when enabled) or Master Password / Recovery Code.
+      // When Uninstall Protection is OFF (default on fresh installs), uninstalling is allowed immediately.
       if (req.method === 'POST' && pathname === '/api/uninstall') {
         const body = await readJsonBody(req);
-        const method = verifyProtectedAction('uninstall', String(body.password || ''));
-        if (!method) {
-          const p = stateCache.config.partner || {};
-          const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
-          const msg = p.enabled
-            ? `Partner 6-digit ${pLabel} approval code (or Recovery Code) required to uninstall`
-            : 'Valid Master Password or Recovery Code required to uninstall';
-          return sendJson(res, 401, { error: msg });
+        let method = 'unprotected';
+        if (stateCache.config.uninstallProtectionEnabled) {
+          method = verifyProtectedAction('uninstall', String(body.password || ''));
+          if (!method) {
+            const p = stateCache.config.partner || {};
+            const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
+            const msg = p.enabled
+              ? `Partner 6-digit ${pLabel} approval code (or Recovery Code) required to uninstall`
+              : 'Valid Master Password or Recovery Code required to uninstall';
+            return sendJson(res, 401, { error: msg });
+          }
+          firePartnerAlert(
+            'uninstall',
+            '[FocusGuard Alert]\nFocusGuard uninstall was authorized and started on this PC.',
+            true
+          );
         }
-        firePartnerAlert(
-          'uninstall',
-          '[FocusGuard Alert]\nFocusGuard uninstall was authorized and started on this PC.',
-          true
-        );
         const result = performUninstall(dataDir, { dryRun });
         return sendJson(res, 200, { ok: true, method, ...result });
       }
 
-      // All remaining /api/* routes require an active unlocked session.
-      const sessionToken = verifyAuth(req);
+      // All remaining /api/* routes require an active unlocked session whenever Uninstall Protection is ON.
+      const sessionToken = stateCache.config.uninstallProtectionEnabled ? verifyAuth(req) : 'unprotected';
       if (!sessionToken) {
         return sendJson(res, 401, { error: 'Settings unlock required' });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/protection/enable') {
+        const body = await readJsonBody(req);
+        const rawPass = String(body.password || '');
+        let nextPassHash = String(stateCache.config.passwordHash || '');
+        if (rawPass.length > 0) {
+          if (rawPass.length < 8) {
+            return sendJson(res, 400, { error: 'Master Password must be at least 8 characters.' });
+          }
+          nextPassHash = hashSecret(rawPass);
+        } else if (!nextPassHash) {
+          return sendJson(res, 400, { error: 'Set a Master Password (min 8 characters) to enable Master Password protection.' });
+        }
+        const oldPartner = stateCache.config.partner || {};
+        const nextCfg = {
+          ...stateCache.config,
+          setupCompleted: true,
+          uninstallProtectionEnabled: true,
+          passwordHash: nextPassHash,
+          partner: {
+            enabled: false,
+            managed: false,
+            relayUrl: String(oldPartner.relayUrl || ''),
+            provider: 'password',
+            emailService: 'resend',
+            partnerName: '',
+            chatId: '',
+            senderEmail: '',
+            alertsEnabled: true,
+            emergencyUnlockAt: 0
+          }
+        };
+        persistConfig(nextCfg);
+        deletePartnerSecret(dataDir);
+        sessions.clear();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/protection/disable') {
+        const oldPartner = stateCache.config.partner || {};
+        const oldProvider = oldPartner.provider === 'email' ? 'email' : 'telegram';
+        const oldManaged = Boolean(oldPartner.managed);
+        const oldEmailService = oldPartner.emailService || 'smtp';
+        const oldSecret = loadPartnerSecret(dataDir);
+        const oldChatId = oldPartner.chatId || '';
+        const oldSender = oldPartner.senderEmail || '';
+        const nextCfg = {
+          ...stateCache.config,
+          setupCompleted: true,
+          uninstallProtectionEnabled: false,
+          shieldLocked: false,
+          partner: {
+            enabled: false,
+            managed: false,
+            relayUrl: String(oldPartner.relayUrl || ''),
+            provider: 'password',
+            emailService: 'resend',
+            partnerName: '',
+            chatId: '',
+            senderEmail: '',
+            alertsEnabled: true,
+            emergencyUnlockAt: 0
+          }
+        };
+        persistConfig(nextCfg);
+        deletePartnerSecret(dataDir);
+        if (!dryRun) {
+          clearBrowserPolicies();
+          restoreAclsAndService(dataDir);
+        }
+        if (oldPartner.enabled && oldChatId && (oldSecret || (oldManaged && oldProvider === 'email'))) {
+          Promise.resolve(
+            sendViaProvider(
+              oldProvider,
+              oldSecret,
+              oldChatId,
+              '[FocusGuard Notice]\nUninstall Protection was turned OFF on this PC.',
+              {
+                managed: oldManaged,
+                kind: 'alert',
+                action: 'disabled',
+                partnerName: oldPartner.partnerName || 'Partner',
+                emailService: oldEmailService,
+                senderEmail: oldSender,
+                subject: 'FocusGuard Uninstall Protection Turned OFF'
+              }
+            )
+          ).catch(() => {});
+        }
+        return sendJson(res, 200, buildPublicStatus());
       }
 
       if (req.method === 'POST' && pathname === '/api/setup/complete') {
@@ -1042,6 +1139,7 @@ function createServer({
         const nextCfg = {
           ...stateCache.config,
           setupCompleted: true,
+          uninstallProtectionEnabled: true,
           partner: {
             enabled: true,
             managed: isManaged,
@@ -1065,6 +1163,9 @@ function createServer({
       }
 
       if (req.method === 'POST' && pathname === '/api/partner/disable') {
+        if (!stateCache.config.passwordHash) {
+          return sendJson(res, 400, { error: 'No Master Password set yet. Open the Master Password tab to set one first.' });
+        }
         const oldPartner = stateCache.config.partner || {};
         const oldProvider = oldPartner.provider === 'email' ? 'email' : 'telegram';
         const oldManaged = Boolean(oldPartner.managed);
@@ -1075,6 +1176,7 @@ function createServer({
         const nextCfg = {
           ...stateCache.config,
           setupCompleted: true,
+          uninstallProtectionEnabled: true,
           partner: {
             enabled: false,
             managed: false,

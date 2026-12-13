@@ -62,8 +62,8 @@ class FocusAccessibilityService : AccessibilityService() {
         val repo = ConfigRepository.getInstance(this)
         val config = repo.config.value
 
-        // 1. Uninstall & Settings Tamper Shield when protection is locked
-        if (config.setupCompleted && config.protectionLocked && !repo.isUnlockedNow(now) && pkg in SETTINGS_PACKAGES) {
+        // 1. Uninstall & Settings Tamper Shield when uninstall protection is enabled & locked
+        if (config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked && !repo.isUnlockedNow(now) && pkg in SETTINGS_PACKAGES) {
             val root = rootInActiveWindow ?: return
             val texts = mutableListOf<String>()
             collectNodeTexts(root, texts, maxNodes = 80)

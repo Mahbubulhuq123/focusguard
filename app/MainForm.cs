@@ -190,12 +190,20 @@ namespace FocusGuardApp
         private Panel _cardPartner;
         private Label _lblPartnerState;
         private Label _lblPartnerSub;
+        private Button _btnEnableProtection;
+        private Button _btnCancelEnableFlow;
+        private Button _btnDisableProtection;
         private Panel _pnlModeTabs;
         private Button _btnModePassword;
         private Button _btnModeTelegram;
         private Button _btnModeEmail;
         private Panel _pnlModePassword;
+        private Label _lblEnableMasterPass;
+        private TextBox _txtEnableMasterPass;
+        private Button _btnActivateMasterPass;
         private Button _btnSwitchToPassword;
+        private bool _protectionEnabled;
+        private bool _enablingProtectionFlow;
         private Panel _pnlPartnerSetup;
         private Panel _pnlTgManaged;
         private Panel _pnlTgCustom;
@@ -1353,7 +1361,7 @@ namespace FocusGuardApp
         {
             cb.Click += delegate
             {
-                if (!_api.IsUnlocked)
+                if (!IsEffectivelyUnlocked())
                 {
                     ShowBanner("Click \"Unlock Settings\" (top-right) to edit YouTube rules.", true);
                 }
@@ -1405,21 +1413,25 @@ namespace FocusGuardApp
             cardShield.Controls.AddRange(new Control[] { _lblShieldInfo, _btnShieldLock, _btnUnlockExt });
             stack.Controls.Add(cardShield);
 
-            // 3-Mode Uninstall & Settings Protection (Master Password / Telegram Bot / Email OTP)
-            _cardPartner = MakeCard(760, 114);
-            _cardPartner.Controls.Add(MakeHeading("Protection Mode (Delete, Settings & Uninstall)", 16, 12));
+            // 3-Mode Uninstall & Settings Protection (OFF by default -> 10s Are You Sure? -> Pick Mode)
+            _cardPartner = MakeCard(760, 152);
+            _cardPartner.Controls.Add(MakeHeading("Uninstall & Settings Protection", 16, 12));
             _lblPartnerState = new Label
             {
-                Text = "Active Mode: Master Password",
+                Text = "Uninstall Protection: OFF (Default)",
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = TealBright,
+                ForeColor = Orange,
                 AutoSize = true,
                 UseMnemonic = false,
                 Location = new Point(16, 40)
             };
-            _lblPartnerSub = MakeMuted("Unlock Settings to choose between Master Password, Telegram Bot OTP, or Email OTP (Resend / Brevo / Gmail).", 16, 62, 720);
+            _lblPartnerSub = MakeMuted("Turn ON Uninstall Protection to lock deleting rules, editing settings, and uninstalling behind a Master Password, Telegram Bot, or Email OTP.", 16, 62, 720);
             _lblPartnerSub.Height = 36;
             _lblPartnerSub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            _btnEnableProtection = MakeButton("Enable Uninstall Protection", Teal, Color.White, 236, 34);
+            _btnEnableProtection.Location = new Point(16, 104);
+            _btnEnableProtection.Click += delegate { DoStartEnableProtection(); };
 
             _pnlModeTabs = new Panel
             {
@@ -1441,12 +1453,22 @@ namespace FocusGuardApp
             _btnModeEmail.Location = new Point(360, 2);
             _btnModeEmail.Click += delegate { SelectPartnerTab("email"); };
 
-            _pnlModeTabs.Controls.AddRange(new Control[] { _btnModePassword, _btnModeTelegram, _btnModeEmail });
+            _btnCancelEnableFlow = MakeButton("Cancel", SubBg, TextPrimary, 92, 32);
+            _btnCancelEnableFlow.Location = new Point(544, 2);
+            _btnCancelEnableFlow.Visible = false;
+            _btnCancelEnableFlow.Click += delegate
+            {
+                _enablingProtectionFlow = false;
+                _txtEnableMasterPass.Text = "";
+                RenderStatus();
+            };
+
+            _pnlModeTabs.Controls.AddRange(new Control[] { _btnModePassword, _btnModeTelegram, _btnModeEmail, _btnCancelEnableFlow });
 
             _pnlModePassword = new Panel
             {
                 Location = new Point(16, 144),
-                Size = new Size(728, 86),
+                Size = new Size(728, 128),
                 BackColor = CardBg,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Visible = false
@@ -1454,11 +1476,22 @@ namespace FocusGuardApp
             var lblPwDesc = MakeMuted("Deleting schedules/sites/channels, changing settings, and uninstalling require your Master Password (adding items & updating are always open).", 0, 4, 720);
             lblPwDesc.Height = 34;
             lblPwDesc.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _lblEnableMasterPass = MakeFieldLabel("Set Master Password (min 8 chars)", 0, 42);
+            _lblEnableMasterPass.Visible = false;
+            _txtEnableMasterPass = MakeTextBox(0, 64, 280, "");
+            _txtEnableMasterPass.UseSystemPasswordChar = true;
+            _txtEnableMasterPass.Visible = false;
+            _btnActivateMasterPass = MakeButton("Activate Master Password Protection", Teal, Color.White, 270, 34);
+            _btnActivateMasterPass.Location = new Point(294, 61);
+            _btnActivateMasterPass.Visible = false;
+            _btnActivateMasterPass.Click += delegate { DoActivateMasterPassword(); };
             _btnSwitchToPassword = MakeButton("Switch Active Protection to Master Password", Orange, Color.White, 300, 34);
             _btnSwitchToPassword.Location = new Point(0, 42);
             _btnSwitchToPassword.Visible = false;
             _btnSwitchToPassword.Click += delegate { DoDisablePartner(); };
-            _pnlModePassword.Controls.AddRange(new Control[] { lblPwDesc, _btnSwitchToPassword });
+            _pnlModePassword.Controls.AddRange(new Control[] {
+                lblPwDesc, _lblEnableMasterPass, _txtEnableMasterPass, _btnActivateMasterPass, _btnSwitchToPassword
+            });
 
             _pnlPartnerSetup = new Panel
             {
@@ -1629,7 +1662,7 @@ namespace FocusGuardApp
             _chkPartnerAlerts = MakeCheck("Send automatic tamper & uninstall alerts to partner", 0, 4);
             _chkPartnerAlerts.Click += delegate
             {
-                if (!_api.IsUnlocked)
+                if (!IsEffectivelyUnlocked())
                 {
                     ShowBanner("Unlock Settings with Partner OTP to change alert preferences.", true);
                 }
@@ -1653,9 +1686,14 @@ namespace FocusGuardApp
                 _chkPartnerAlerts, _btnEmergencyStart, _btnEmergencyCancel, _btnPartnerDisable
             });
 
+            _btnDisableProtection = MakeButton("Turn OFF Uninstall Protection", Red, Color.White, 236, 34);
+            _btnDisableProtection.Location = new Point(16, 110);
+            _btnDisableProtection.Visible = false;
+            _btnDisableProtection.Click += delegate { DoDisableUninstallProtection(); };
+
             _cardPartner.Controls.AddRange(new Control[] {
-                _lblPartnerState, _lblPartnerSub, _pnlModeTabs,
-                _pnlModePassword, _pnlPartnerSetup, _pnlEmailSetup, _pnlPartnerActive
+                _lblPartnerState, _lblPartnerSub, _btnEnableProtection, _pnlModeTabs,
+                _pnlModePassword, _pnlPartnerSetup, _pnlEmailSetup, _pnlPartnerActive, _btnDisableProtection
             });
             stack.Controls.Add(_cardPartner);
 
@@ -2039,7 +2077,7 @@ namespace FocusGuardApp
 
         private void DoLockShield()
         {
-            if (!_api.IsUnlocked)
+            if (!IsEffectivelyUnlocked())
             {
                 PromptUnlock();
                 return;
@@ -2309,7 +2347,7 @@ namespace FocusGuardApp
 
         private void SaveYoutubeFlag(string key, bool val)
         {
-            if (_syncingUi || !_api.IsUnlocked) return;
+            if (_syncingUi || !IsEffectivelyUnlocked()) return;
             var yt = new Dictionary<string, object>();
             yt[key] = val;
             var patch = new Dictionary<string, object>();
@@ -2395,7 +2433,7 @@ namespace FocusGuardApp
 
         private void DoImportBackup()
         {
-            if (!_api.IsUnlocked)
+            if (!IsEffectivelyUnlocked())
             {
                 PromptUnlock();
                 return;
@@ -2497,9 +2535,11 @@ namespace FocusGuardApp
                         _txtTgInviteLink.Text = "";
                         _selectedPartnerTab = "telegram";
                         _partnerTabInitialized = true;
-                        RunApiAction("Activating Telegram Partner Lock...",
-                            delegate { return _api.ConfirmPartnerSetup(code.Trim()); },
-                            "Telegram Accountability Partner Lock activated!");
+                        DoConfirmPartnerSetup(
+                            "Activating Telegram Partner Lock...",
+                            code.Trim(),
+                            "Telegram Accountability Partner Lock activated! Uninstall Protection is now ON."
+                        );
                     });
                 }
                 catch (Exception ex)
@@ -2536,9 +2576,11 @@ namespace FocusGuardApp
                         _txtManagedEmail.Text = "";
                         _selectedPartnerTab = "email";
                         _partnerTabInitialized = true;
-                        RunApiAction("Activating Email Partner Lock...",
-                            delegate { return _api.ConfirmPartnerSetup(code.Trim()); },
-                            "Email Accountability Partner Lock activated!");
+                        DoConfirmPartnerSetup(
+                            "Activating Email Partner Lock...",
+                            code.Trim(),
+                            "Email Accountability Partner Lock activated! Uninstall Protection is now ON."
+                        );
                     });
                 }
                 catch (Exception ex)
@@ -2666,11 +2708,121 @@ namespace FocusGuardApp
                         }
                         _selectedPartnerTab = provider;
                         _partnerTabInitialized = true;
-                        RunApiAction(
+                        DoConfirmPartnerSetup(
                             "Activating " + channelName + " Accountability Partner Lock...",
-                            delegate { return _api.ConfirmPartnerSetup(code.Trim()); },
-                            channelName + " Accountability Partner Lock activated! Unlock, Update, and Uninstall now require " + channelName + " OTP."
+                            code.Trim(),
+                            channelName + " Accountability Partner Lock activated! Uninstall Protection is now ON."
                         );
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(delegate { ShowBanner(ex.Message, true); });
+                }
+            });
+        }
+
+        private void DoStartEnableProtection()
+        {
+            if (!ShowAreYouSureDialog("Enable Uninstall Protection?",
+                "Once enabled, deleting schedules/sites/channels, changing settings, and uninstalling FocusGuard will require your chosen protection method.\r\nWait 10 seconds and tap Yes to choose Master Password, Telegram, or Email.", Teal))
+            {
+                return;
+            }
+            _enablingProtectionFlow = true;
+            _selectedPartnerTab = "password";
+            _partnerTabInitialized = true;
+            RenderStatus();
+            ShowBanner("Step 2: Choose Master Password, Telegram Bot, or Email OTP below.", false);
+        }
+
+        private void DoActivateMasterPassword()
+        {
+            string pw = _txtEnableMasterPass.Text;
+            bool hasPw = GetBool(_status, "hasMasterPassword");
+            if (string.IsNullOrEmpty(pw) && !hasPw)
+            {
+                ShowBanner("Enter a Master Password (at least 8 characters).", true);
+                return;
+            }
+            if (!string.IsNullOrEmpty(pw) && pw.Length < 8)
+            {
+                ShowBanner("Master Password must be at least 8 characters.", true);
+                return;
+            }
+            ShowBanner("Enabling Master Password Uninstall Protection...", false);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var st = _api.EnablePasswordProtection(pw);
+                    _api.ClearToken();
+                    SafeUi(delegate
+                    {
+                        _txtEnableMasterPass.Text = "";
+                        _enablingProtectionFlow = false;
+                        _status = st;
+                        RenderStatus();
+                        ShowBanner("Uninstall Protection is now ON (Master Password mode).", false);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(delegate { ShowBanner(ex.Message, true); });
+                }
+            });
+        }
+
+        private void DoConfirmPartnerSetup(string busyText, string code, string okText)
+        {
+            bool wasOff = !_protectionEnabled;
+            ShowBanner(busyText, false);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var st = _api.ConfirmPartnerSetup(code);
+                    if (wasOff) _api.ClearToken();
+                    SafeUi(delegate
+                    {
+                        _enablingProtectionFlow = false;
+                        _status = st;
+                        RenderStatus();
+                        ShowBanner(okText, false);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(delegate { ShowBanner(ex.Message, true); });
+                }
+            });
+        }
+
+        private void DoDisableUninstallProtection()
+        {
+            if (!_api.IsUnlocked)
+            {
+                PromptUnlock();
+                return;
+            }
+            if (!ShowAreYouSureDialog("Turn OFF Uninstall Protection?",
+                "Disabling Uninstall Protection allows deleting rules, editing settings, and uninstalling FocusGuard without a password or Partner OTP.\r\nTake 10 seconds before turning protection OFF.", Red))
+            {
+                return;
+            }
+            ShowBanner("Turning OFF Uninstall Protection...", false);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var st = _api.DisableUninstallProtection();
+                    _api.ClearToken();
+                    SafeUi(delegate
+                    {
+                        _enablingProtectionFlow = false;
+                        _status = st;
+                        RenderStatus();
+                        ShowBanner("Uninstall Protection is now OFF.", false);
                     });
                 }
                 catch (Exception ex)
@@ -2682,7 +2834,7 @@ namespace FocusGuardApp
 
         private void SavePartnerAlertsFlag(bool enabled)
         {
-            if (_syncingUi || !_api.IsUnlocked) return;
+            if (_syncingUi || !IsEffectivelyUnlocked()) return;
             var p = new Dictionary<string, object>();
             p["alertsEnabled"] = enabled;
             var patch = new Dictionary<string, object>();
@@ -2722,17 +2874,30 @@ namespace FocusGuardApp
 
         private void DoUninstall()
         {
-            if (!ShowAreYouSureDialog("Uninstall FocusGuard?",
-                "This completely removes FocusGuardService, website blocks, YouTube study filter, and browser shield policies.\r\nTake 10 seconds to make sure you really want to uninstall.", Red))
+            string secret = "";
+            if (_protectionEnabled)
             {
-                return;
+                if (!ShowAreYouSureDialog("Uninstall FocusGuard?",
+                    "This completely removes FocusGuardService, website blocks, YouTube study filter, and browser shield policies.\r\nTake 10 seconds to make sure you really want to uninstall.", Red))
+                {
+                    return;
+                }
+                secret = ShowApprovalDialog("Uninstall FocusGuard?",
+                    "This removes FocusGuardService, policies, hosts blocks, and shortcuts. Enter Master Password or Recovery Code:",
+                    "Confirm Uninstall", Red, "uninstall", true);
+                if (string.IsNullOrEmpty(secret)) return;
             }
-            string secret = ShowApprovalDialog("Uninstall FocusGuard?",
-                "This removes FocusGuardService, policies, hosts blocks, and shortcuts. Enter Master Password or Recovery Code:",
-                "Confirm Uninstall", Red, "uninstall", true);
-            if (string.IsNullOrEmpty(secret)) return;
+            else
+            {
+                if (MessageBox.Show(this,
+                    "Uninstall FocusGuard? This cleanly removes FocusGuardService, policies, hosts blocks, and shortcuts.",
+                    "Uninstall FocusGuard", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
 
-            ShowBanner("Verifying authorization for uninstall...", false);
+            ShowBanner("Starting FocusGuard uninstall...", false);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -2764,13 +2929,28 @@ namespace FocusGuardApp
             cb.Cursor = unlocked ? Cursors.Hand : Cursors.Default;
         }
 
+        private bool IsEffectivelyUnlocked()
+        {
+            return !_protectionEnabled || _api.IsUnlocked;
+        }
+
         private void UpdateAuthControls()
         {
-            bool unlocked = _api.IsUnlocked;
-            _lblLockBadge.Text = unlocked ? "Settings Unlocked" : "Settings Locked";
-            _lblLockBadge.ForeColor = unlocked ? TealBright : TextMuted;
-            _btnUnlock.Visible = !unlocked;
-            _btnLock.Visible = unlocked;
+            bool unlocked = IsEffectivelyUnlocked();
+            if (!_protectionEnabled)
+            {
+                _lblLockBadge.Text = "Uninstall Protection: OFF";
+                _lblLockBadge.ForeColor = Orange;
+                _btnUnlock.Visible = false;
+                _btnLock.Visible = false;
+            }
+            else
+            {
+                _lblLockBadge.Text = _api.IsUnlocked ? "Settings Unlocked" : "Settings Locked";
+                _lblLockBadge.ForeColor = _api.IsUnlocked ? TealBright : TextMuted;
+                _btnUnlock.Visible = !_api.IsUnlocked;
+                _btnLock.Visible = _api.IsUnlocked;
+            }
 
             _btnToggleSched.Enabled = unlocked;
             _btnRemoveSched.Enabled = unlocked;
@@ -2795,10 +2975,12 @@ namespace FocusGuardApp
             _btnShieldLock.Enabled = unlocked;
             _btnUnlockExt.Enabled = unlocked;
             _btnImportBackup.Enabled = unlocked;
-            _pnlChangePass.Visible = unlocked;
+            bool hasMasterPass = _status != null && GetBool(_status, "hasMasterPassword");
+            _pnlChangePass.Visible = _protectionEnabled && _api.IsUnlocked && hasMasterPass;
 
             SetCheckLockedState(_chkPartnerAlerts, unlocked);
             _btnPartnerDisable.Enabled = unlocked;
+            _btnDisableProtection.Enabled = _api.IsUnlocked;
             UpdatePartnerCardLayout();
         }
 
@@ -2811,19 +2993,35 @@ namespace FocusGuardApp
 
         private void UpdatePartnerCardLayout()
         {
-            bool unlocked = _api.IsUnlocked;
-            bool partnerOn = IsPartnerEnabled();
+            bool protOn = _protectionEnabled;
+            bool showPicker = (protOn && _api.IsUnlocked) || (!protOn && _enablingProtectionFlow);
+            bool partnerOn = protOn && IsPartnerEnabled();
 
-            _pnlModeTabs.Visible = unlocked;
+            _btnEnableProtection.Visible = !protOn && !_enablingProtectionFlow;
+            _pnlModeTabs.Visible = showPicker;
+            _btnCancelEnableFlow.Visible = !protOn && _enablingProtectionFlow;
             StyleModeButton(_btnModePassword, _selectedPartnerTab == "password");
             StyleModeButton(_btnModeTelegram, _selectedPartnerTab == "telegram");
             StyleModeButton(_btnModeEmail, _selectedPartnerTab == "email");
 
-            _pnlModePassword.Visible = unlocked && _selectedPartnerTab == "password";
-            _btnSwitchToPassword.Visible = partnerOn;
-            _pnlPartnerSetup.Visible = unlocked && _selectedPartnerTab == "telegram";
-            _pnlEmailSetup.Visible = unlocked && _selectedPartnerTab == "email";
+            _pnlModePassword.Visible = showPicker && _selectedPartnerTab == "password";
+            bool hasPw = _status != null && GetBool(_status, "hasMasterPassword");
+            bool enablePwFlow = (!protOn && _enablingProtectionFlow) || (protOn && partnerOn && !hasPw);
+            _lblEnableMasterPass.Visible = enablePwFlow;
+            _txtEnableMasterPass.Visible = enablePwFlow;
+            _btnActivateMasterPass.Visible = enablePwFlow;
+            if (enablePwFlow)
+            {
+                _lblEnableMasterPass.Text = hasPw
+                    ? "Master Password (min 8 chars — leave blank to keep existing)"
+                    : "Set Master Password (min 8 chars)";
+            }
+            _btnSwitchToPassword.Visible = protOn && partnerOn && hasPw;
+
+            _pnlPartnerSetup.Visible = showPicker && _selectedPartnerTab == "telegram";
+            _pnlEmailSetup.Visible = showPicker && _selectedPartnerTab == "email";
             _pnlPartnerActive.Visible = partnerOn;
+            _btnDisableProtection.Visible = protOn;
 
             if (_pnlPartnerSetup.Visible)
             {
@@ -2843,10 +3041,20 @@ namespace FocusGuardApp
                 _pnlEmailSetup.Height = _chkEmailCustom.Bottom + 6;
             }
 
-            int nextY = 102;
-            if (unlocked)
+            int nextY = 104;
+            if (!protOn && !_enablingProtectionFlow)
             {
-                if (_pnlModePassword.Visible) nextY = _pnlModePassword.Top + (partnerOn ? 86 : 44);
+                _btnEnableProtection.Location = new Point(16, 104);
+                nextY = _btnEnableProtection.Bottom + 14;
+            }
+            else if (showPicker)
+            {
+                if (_pnlModePassword.Visible)
+                {
+                    int pwH = enablePwFlow ? 104 : (partnerOn ? 86 : 44);
+                    _pnlModePassword.Height = pwH;
+                    nextY = _pnlModePassword.Top + pwH + 6;
+                }
                 else if (_pnlPartnerSetup.Visible) nextY = _pnlPartnerSetup.Bottom + 6;
                 else if (_pnlEmailSetup.Visible) nextY = _pnlEmailSetup.Bottom + 6;
                 else nextY = 144;
@@ -2855,11 +3063,17 @@ namespace FocusGuardApp
             if (partnerOn)
             {
                 _pnlPartnerActive.Location = new Point(16, nextY);
-                nextY = _pnlPartnerActive.Bottom + 12;
+                nextY = _pnlPartnerActive.Bottom + 8;
             }
-            else
+
+            if (protOn)
             {
-                nextY += 12;
+                _btnDisableProtection.Location = new Point(16, nextY);
+                nextY = _btnDisableProtection.Bottom + 14;
+            }
+            else if (showPicker)
+            {
+                nextY += 10;
             }
 
             int desiredHeight = Math.Max(114, nextY);
@@ -2881,6 +3095,12 @@ namespace FocusGuardApp
 
                 bool active = GetBool(_status, "active");
                 bool shieldLocked = GetBool(_status, "shieldLocked");
+                bool protEnabled = _status.ContainsKey("uninstallProtectionEnabled") ? GetBool(_status, "uninstallProtectionEnabled") : true;
+                if (_protectionEnabled != protEnabled)
+                {
+                    _protectionEnabled = protEnabled;
+                    if (protEnabled) _enablingProtectionFlow = false;
+                }
                 bool setupCompleted = !_status.ContainsKey("setupCompleted") || GetBool(_status, "setupCompleted");
                 bool relayConfigured = GetBool(_status, "relayConfigured");
                 bool clockTampered = GetBool(_status, "clockTampered");
@@ -2942,8 +3162,8 @@ namespace FocusGuardApp
 
                 _trayIcon.Text = TruncateTrayText("FocusGuard: " + _lblFocusState.Text);
                 bool hasManualOrUsageLock = (quickUntil > serverTime) || (usageUntil > serverTime);
-                _btnStopQuick.Visible = _api.IsUnlocked && hasManualOrUsageLock;
-                _btnStopLockoutTab.Visible = _api.IsUnlocked && hasManualOrUsageLock;
+                _btnStopQuick.Visible = IsEffectivelyUnlocked() && hasManualOrUsageLock;
+                _btnStopLockoutTab.Visible = IsEffectivelyUnlocked() && hasManualOrUsageLock;
 
                 // Usage-Based Lockouts & Today's Usage
                 var usageObj = GetDict(_status, "usage");
@@ -3021,7 +3241,7 @@ namespace FocusGuardApp
                     _lblTamperState.Text = "Alert Active";
                     _lblTamperState.ForeColor = Red;
                     _lblTamperSub.Text = GetStr(_status, "clockTamperReason", "Offline config tampering detected.");
-                    _btnClearClock.Visible = clockTampered && _api.IsUnlocked;
+                    _btnClearClock.Visible = clockTampered && IsEffectivelyUnlocked();
                 }
                 else
                 {
@@ -3058,7 +3278,23 @@ namespace FocusGuardApp
                     _partnerTabInitialized = true;
                 }
 
-                if (partnerOn)
+                if (!_protectionEnabled)
+                {
+                    if (_enablingProtectionFlow)
+                    {
+                        _lblPartnerState.Text = "Step 2: Choose Uninstall Protection Type";
+                        _lblPartnerState.ForeColor = TealBright;
+                        _lblPartnerSub.Text = "Select Master Password, Telegram Bot, or Email OTP below and complete setup to turn Uninstall Protection ON.";
+                    }
+                    else
+                    {
+                        _lblPartnerState.Text = "Uninstall Protection: OFF (Default)";
+                        _lblPartnerState.ForeColor = Orange;
+                        _lblPartnerSub.Text = "Deleting rules, editing settings, and uninstalling are currently open. Click below to enable Uninstall Protection.";
+                    }
+                    _lblUninstDesc.Text = "Cleanly removes FocusGuardService, Watchdog, HKLM policies, hosts entries, and shortcuts. Uninstall Protection is currently OFF.";
+                }
+                else if (partnerOn)
                 {
                     string pName = GetStr(partner, "partnerName", "Partner");
                     string pMask = GetStr(partner, "chatIdMasked", "");
@@ -3099,10 +3335,10 @@ namespace FocusGuardApp
                     _lblPartnerState.ForeColor = TealBright;
                     _lblPartnerSub.Text = _api.IsUnlocked
                         ? "Choose Master Password, Telegram Bot, or Email OTP to protect deleting schedules/sites/channels, editing rules, and uninstalling."
-                        : "Unlock Settings to switch protection mode. Adding schedules, blocked sites, YouTube channels, and updating never require unlock.";
+                        : "Unlock Settings to switch protection mode or turn protection OFF. Adding schedules, blocked sites, YouTube channels, and updating never require unlock.";
                     _lblUninstDesc.Text = "Cleanly removes FocusGuardService, Watchdog, HKLM policies, hosts entries, and shortcuts. Requires Master Password.";
                 }
-                UpdatePartnerCardLayout();
+                UpdateAuthControls();
 
                 // Schedules (12-hour display + Weekly or Date Range)
                 int selSched = _lstSchedules.SelectedIndex;

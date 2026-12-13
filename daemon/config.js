@@ -74,11 +74,12 @@ function defaultPartnerConfig() {
   };
 }
 
-function createDefaultConfig({ passwordHash, recoveryHash, heartbeatToken }) {
+function createDefaultConfig({ passwordHash = '', recoveryHash, heartbeatToken, uninstallProtectionEnabled = false }) {
   return {
     version: 1,
-    setupCompleted: false,
-    passwordHash,
+    setupCompleted: !uninstallProtectionEnabled,
+    uninstallProtectionEnabled: Boolean(uninstallProtectionEnabled),
+    passwordHash: String(passwordHash || ''),
     recoveryHash,
     heartbeatToken: heartbeatToken || crypto.randomBytes(32).toString('hex'),
     shieldLocked: false,
@@ -165,6 +166,12 @@ function loadConfig(dataDir) {
       config.setupCompleted = true;
     } else {
       config.setupCompleted = Boolean(raw.setupCompleted);
+    }
+    if (raw.uninstallProtectionEnabled === undefined) {
+      // Preserve active protection on upgraded PCs whose older config.json predates this flag.
+      config.uninstallProtectionEnabled = Boolean((raw.partner && raw.partner.enabled) || raw.shieldLocked || config.setupCompleted);
+    } else {
+      config.uninstallProtectionEnabled = Boolean(raw.uninstallProtectionEnabled);
     }
     if (!config.partner || typeof config.partner !== 'object') {
       config.partner = defaultPartnerConfig();

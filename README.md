@@ -5,23 +5,21 @@ Free, open-source, zero-dependency Windows 10/11 study & work blocker inspired b
 ## Quick Download & Install (Windows)
 
 1. Make sure **Node.js 18+ LTS** is installed ([nodejs.org](https://nodejs.org/)).
-2. Download `FocusGuard-Windows-v1.0.0.zip` from the GitHub **Releases** page and extract it.
-3. Double-click **`Install-FocusGuard.cmd`** (approves UAC Administrator elevation).
-4. Set an initial **Master Password** (min 8 characters) and **save the printed 24-character Emergency Recovery Code offline**.
-5. In **Brave** (`brave://extensions`), **Edge** (`edge://extensions`), and **Chrome** (`chrome://extensions`), turn on **Developer mode** → click **Load unpacked** → select `C:\ProgramData\FocusGuard\extension`.
-6. Open the **FocusGuard** desktop app (from Desktop, Start Menu, or System Tray), confirm green **Online** heartbeat badges, pick your **Protection Mode**, and click **Activate Shield Lock**. Restart browsers once for HKLM policies to take effect.
+2. Download `FocusGuard-Windows-v1.2.0.zip` from the GitHub **Releases** page and extract it.
+3. Double-click **`Install-FocusGuard.cmd`** (approves UAC Administrator elevation) — installs in 1 click with **Uninstall Protection OFF by default** and prints a backup 24-character Emergency Recovery Code.
+4. In **Brave** (`brave://extensions`), **Edge** (`edge://extensions`), and **Chrome** (`chrome://extensions`), turn on **Developer mode** → click **Load unpacked** → select `C:\ProgramData\FocusGuard\extension`.
+5. Open the **FocusGuard** desktop app (from Desktop, Start Menu, or System Tray), confirm green **Online** heartbeat badges, and optionally turn ON **Uninstall Protection** in **Shield & System**.
 
-## 3 Protection Modes (Zero-Setup for End Users)
+## Uninstall Protection (OFF by Default — 3 Modes)
 
-Open **FocusGuard → Shield & System → Protection Mode** (or the first-run onboarding card on Overview):
+Uninstall Protection starts **OFF by default** on both Windows and Android so fresh installs work immediately without forced passwords. When you are ready to lock down FocusGuard:
 
-1. **Master Password (Local Offline):** Unlock settings and uninstall using your Master Password (or Emergency Recovery Code).
-2. **Telegram Accountability Partner (Zero-Setup 1-Click Invite Link):**
-   - Click **Generate 1-Click Invite Link** and send it to your partner.
-   - Your partner taps **Start** in Telegram — no `@BotFather`, bot tokens, or API keys needed.
-   - Click **Check Partner Connected**, then confirm with the 6-digit code sent to your partner.
-3. **Email Accountability Partner (Zero-Setup):**
-   - Enter your partner's email address once and confirm with the 6-digit code — no SMTP passwords or API keys needed.
+1. Open **Shield & System → Uninstall & Settings Protection** and click **Enable Uninstall Protection**.
+2. Confirm the **10-second "Are You Sure?"** prompt.
+3. Pick your protection type:
+   - **Master Password (Local Offline):** Unlock settings and uninstall using your Master Password (or Emergency Recovery Code).
+   - **Telegram Accountability Partner (Zero-Setup 1-Click Invite Link):** Click **Generate Partner Invite Link**, share with your partner to tap **Start**, then verify the 6-digit code — no `@BotFather` or API keys needed.
+   - **Email Accountability Partner (Zero-Setup):** Enter your partner's email address once and confirm with the 6-digit code — no SMTP passwords or API keys needed.
 
 ### Lock-In & Daily Usability Rules
 - **Switching protection modes requires active unlock:** Once Telegram, Email, or Master Password protection is active, changing to a different protection mode (or disabling partner lock) requires unlocking with the **currently active** mode first.
@@ -46,7 +44,7 @@ Open **FocusGuard → Shield & System → Protection Mode** (or the first-run on
 
 FocusGuard also includes a native **Kotlin + Jetpack Compose** Android app (Android 8.0+ / `minSdk 26`) sharing the exact same **Zero-Setup Cloudflare OTP Relay**:
 
-- **Install Universal APK (All Architectures):** Download `FocusGuard-Android-v1.0.0-universal.apk` from the GitHub **Releases** page and sideload it on your Android phone (enable *Install unknown apps* if prompted). One single universal APK supports **all 4 Android CPU architectures** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) on Android 8.0+.
+- **Install Universal APK (All Architectures):** Download `FocusGuard-Android-v1.2.0-universal.apk` from the GitHub **Releases** page and sideload it on your Android phone (enable *Install unknown apps* if prompted). One single universal APK supports **all 4 Android CPU architectures** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) on Android 8.0+.
 - **Android 13 / 14 / 15 ("Restricted setting" fix):** When enabling Accessibility for a sideloaded APK, Android may show *"Restricted setting"*. Open **Settings → Apps → FocusGuard → `⋮` (top-right menu) → Allow restricted settings**, then return and turn on **FocusGuard Blocker Shield** in Accessibility.
 - **Battery Optimization Tip:** On Xiaomi, Samsung, Realme, or Oppo phones, set FocusGuard's battery setting to **Unrestricted** so background schedules and usage lockouts stay active.
 - **Features:**

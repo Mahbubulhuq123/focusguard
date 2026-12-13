@@ -22,23 +22,8 @@ try {
 
     Write-Host ''
     Write-Host "=== FocusGuard v$Version Installer ===" -ForegroundColor Cyan
-    Write-Host 'Set an initial Master Password (min 8 chars). After install, you can keep Master Password or switch to Zero-Setup Telegram / Email Partner Lock inside FocusGuard.'
+    Write-Host 'Uninstall Protection starts OFF by default. You can turn it ON anytime inside FocusGuard -> Shield & System (Master Password, Telegram Partner, or Email Partner).'
     Write-Host ''
-
-    $pass1 = ''
-    while ($true) {
-        $pass1 = Read-PlainSecret 'Enter Master Password (min 8 chars)'
-        if ($pass1.Length -lt 8) {
-            Write-Host 'Password must be at least 8 characters.' -ForegroundColor Red
-            continue
-        }
-        $pass2 = Read-PlainSecret 'Confirm Master Password'
-        if ($pass1 -ne $pass2) {
-            Write-Host 'Passwords do not match. Try again.' -ForegroundColor Red
-            continue
-        }
-        break
-    }
 
     # Generate fresh extension PNG icons.
     & $NodeExe (Join-Path $RepoRoot 'scripts\generate-icons.js')
@@ -49,16 +34,10 @@ try {
     $svcOut = Build-FocusGuardService -DataDir $DataDir
     $appOut = Build-FocusGuardApp -DataDir $DataDir
 
-    # Initialize signed config, secret.key, extension/token.json, and one-time Recovery Code.
-    $env:FOCUSGUARD_INIT_PASSWORD = $pass1
-    try {
-        $recoveryCode = (& $NodeExe (Join-Path $RepoRoot 'scripts\init-config.js') $DataDir).Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $recoveryCode) { throw 'Failed to initialize config.' }
-    } finally {
-        Remove-Item Env:FOCUSGUARD_INIT_PASSWORD -ErrorAction SilentlyContinue
-        $pass1 = ''
-        $pass2 = ''
-    }
+    # Initialize signed config (Uninstall Protection OFF by default), secret.key, extension/token.json, and one-time Recovery Code.
+    Remove-Item Env:FOCUSGUARD_INIT_PASSWORD -ErrorAction SilentlyContinue
+    $recoveryCode = (& $NodeExe (Join-Path $RepoRoot 'scripts\init-config.js') $DataDir).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $recoveryCode) { throw 'Failed to initialize config.' }
 
     # Protect secret.key immediately so only SYSTEM can read it.
     Invoke-Native 'icacls.exe' @((Join-Path $DataDir 'secret.key'), '/inheritance:r', '/grant:r', 'NT AUTHORITY\SYSTEM:F') | Out-Null

@@ -121,6 +121,7 @@ fun FocusGuardRoot(
     val scope = rememberCoroutineScope()
     val config by repo.config.collectAsState()
     val unlocked by repo.unlocked.collectAsState()
+    val effectiveUnlocked = !config.uninstallProtectionEnabled || unlocked
     var bannerMsg by remember { mutableStateOf("") }
     var bannerIsError by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
@@ -157,10 +158,12 @@ fun FocusGuardRoot(
     }
 
     LaunchedEffect(openUnlockRequested) {
-        if (openUnlockRequested) {
+        if (openUnlockRequested && config.uninstallProtectionEnabled) {
             requestUnlockWithPause()
             bannerMsg = "Uninstall / Settings protection triggered. Confirm & unlock first to modify shield."
             bannerIsError = true
+            onConsumeUnlockRequest()
+        } else if (openUnlockRequested) {
             onConsumeUnlockRequest()
         }
     }
@@ -253,37 +256,45 @@ fun FocusGuardRoot(
                 title = {
                     Column {
                         Text("FocusGuard", color = FgTeal, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        val modeLabel = when (config.partner.mode) {
+                        val modeLabel = if (!config.uninstallProtectionEnabled) {
+                            "Uninstall Protection: OFF"
+                        } else when (config.partner.mode) {
                             ProtectionMode.TELEGRAM -> "Telegram Partner Lock"
                             ProtectionMode.EMAIL -> "Email Partner Lock"
                             ProtectionMode.MASTER_PASSWORD -> "Master Password Lock"
                         }
-                        Text(modeLabel, color = FgMuted, fontSize = 11.sp)
+                        Text(
+                            modeLabel,
+                            color = if (!config.uninstallProtectionEnabled) FgAmber else FgMuted,
+                            fontSize = 11.sp
+                        )
                     }
                 },
                 actions = {
-                    if (unlocked) {
-                        OutlinedButton(
-                            onClick = {
-                                repo.lockNow()
-                                showStatus("Settings locked.")
-                            },
-                            border = BorderStroke(1.dp, FgTeal),
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            Icon(Icons.Default.CheckCircle, null, tint = FgTeal)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Lock", color = FgTeal)
-                        }
-                    } else {
-                        Button(
-                            onClick = { requestUnlockWithPause() },
-                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Lock, null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Unlock", fontWeight = FontWeight.SemiBold)
+                    if (config.uninstallProtectionEnabled) {
+                        if (unlocked) {
+                            OutlinedButton(
+                                onClick = {
+                                    repo.lockNow()
+                                    showStatus("Settings locked.")
+                                },
+                                border = BorderStroke(1.dp, FgTeal),
+                                modifier = Modifier.padding(end = 8.dp)
+                            ) {
+                                Icon(Icons.Default.CheckCircle, null, tint = FgTeal)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Lock", color = FgTeal)
+                            }
+                        } else {
+                            Button(
+                                onClick = { requestUnlockWithPause() },
+                                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                                modifier = Modifier.padding(end = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Unlock", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -339,7 +350,7 @@ fun FocusGuardRoot(
             when (selectedTab) {
                 0 -> OverviewTab(
                     config = config,
-                    unlocked = unlocked,
+                    unlocked = effectiveUnlocked,
                     tick = tick,
                     repo = repo,
                     updateInfo = updateInfo,
@@ -349,9 +360,9 @@ fun FocusGuardRoot(
                     onConfirmAction = ::requestConfirmedAction,
                     onNotify = ::showStatus
                 )
-                1 -> LockoutsTab(config, unlocked, repo, ::showStatus)
-                2 -> SchedulesTab(config, unlocked, repo, ::showStatus)
-                3 -> BlockingTab(config, unlocked, repo, ::showStatus)
+                1 -> LockoutsTab(config, effectiveUnlocked, repo, ::showStatus)
+                2 -> SchedulesTab(config, effectiveUnlocked, repo, ::showStatus)
+                3 -> BlockingTab(config, effectiveUnlocked, repo, ::showStatus)
                 4 -> ShieldTab(
                     config = config,
                     unlocked = unlocked,
@@ -419,12 +430,6 @@ private fun OnboardingFlow(
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    var step by remember { mutableIntStateOf(1) }
-    var pass1 by remember { mutableStateOf("") }
-    var pass2 by remember { mutableStateOf("") }
-    var recoveryCode by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf("") }
-    val config by repo.config.collectAsState()
 
     Column(
         modifier = Modifier
@@ -435,123 +440,34 @@ private fun OnboardingFlow(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Spacer(Modifier.height(12.dp))
-        Text("FocusGuard Setup", color = FgTeal, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("Step $step of 3 — Zero-Setup Accountability & Study Shield", color = FgMuted, fontSize = 13.sp)
+        Text("Welcome to FocusGuard", color = FgTeal, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("Quick Setup — Study & Work Blocker", color = FgMuted, fontSize = 13.sp)
 
-        if (errorMsg.isNotEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF450A0A))) {
-                Text(errorMsg, color = FgText, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
-            }
+        SectionCard("1. Grant Blocker Permissions") {
+            Text(
+                "Allow Accessibility & Usage Access so FocusGuard can enforce your website, app, and YouTube study schedules.",
+                color = FgMuted,
+                fontSize = 13.sp
+            )
+            PermissionsCardBody(showDeviceAdmin = false)
         }
 
-        when (step) {
-            1 -> {
-                SectionCard("1. Set Master Password") {
-                    Text(
-                        "Create a backup Master Password (min 8 chars). Next you can keep Master Password or enable Zero-Setup Telegram / Email Partner protection.",
-                        color = FgMuted,
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = pass1,
-                        onValueChange = { pass1 = it },
-                        label = { Text("Master Password (min 8 chars)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = pass2,
-                        onValueChange = { pass2 = it },
-                        label = { Text("Confirm Password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (recoveryCode.isNotEmpty()) {
-                        Card(colors = CardDefaults.cardColors(containerColor = FgBg)) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("SAVE THIS EMERGENCY RECOVERY CODE OFFLINE:", color = FgAmber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Spacer(Modifier.height(4.dp))
-                                Text(recoveryCode, color = FgText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                TextButton(onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("FocusGuard Recovery Code", recoveryCode))
-                                }) {
-                                    Text("Copy Recovery Code", color = FgTeal)
-                                }
-                            }
-                        }
-                        Button(
-                            onClick = { step = 2; errorMsg = "" },
-                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("I Saved My Recovery Code -> Next")
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                if (pass1.length < 8) {
-                                    errorMsg = "Password must be at least 8 characters."
-                                } else if (pass1 != pass2) {
-                                    errorMsg = "Passwords do not match."
-                                } else {
-                                    errorMsg = ""
-                                    recoveryCode = repo.initializeMasterPassword(pass1)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Save Password & Generate Recovery Code")
-                        }
-                    }
-                }
-            }
-
-            2 -> {
-                SectionCard("2. Choose Uninstall Protection Mode") {
-                    Text(
-                        "Pick how unlocking settings & uninstalling will be protected. Later, changing protection modes requires unlocking with your active mode.",
-                        color = FgMuted,
-                        fontSize = 13.sp
-                    )
-                    PartnerSetupWidget(
-                        config = config,
-                        unlocked = true,
-                        repo = repo,
-                        onNotify = { msg, err ->
-                            errorMsg = if (err) msg else ""
-                            onNotify(msg, err)
-                        }
-                    )
-                    Button(
-                        onClick = { step = 3; errorMsg = "" },
-                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Continue to Android Permissions ->")
-                    }
-                }
-            }
-
-            else -> {
-                SectionCard("3. Grant Shield Permissions") {
-                    PermissionsCardBody()
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            repo.completeOnboarding()
-                            runCatching { UsageMonitorService.start(context) }
-                            onNotify("FocusGuard setup complete & locked!", false)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Finish & Activate FocusGuard", fontWeight = FontWeight.Bold)
-                    }
-                }
+        SectionCard("2. Uninstall Protection (OFF by Default)") {
+            Text(
+                "Uninstall Protection starts OFF by default so you can explore freely. Whenever you are ready, open the Shield tab -> Enable Uninstall Protection to lock settings & uninstall behind Master Password, Telegram, or Email Partner.",
+                color = FgMuted,
+                fontSize = 13.sp
+            )
+            Button(
+                onClick = {
+                    repo.completeQuickOnboarding()
+                    runCatching { UsageMonitorService.start(context) }
+                    onNotify("FocusGuard ready! Uninstall Protection is OFF by default.", false)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Start Using FocusGuard", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -647,12 +563,12 @@ private fun OverviewTab(
     }
 
     SectionCard("Android Shield Permissions") {
-        PermissionsCardBody()
+        PermissionsCardBody(showDeviceAdmin = config.uninstallProtectionEnabled)
     }
 }
 
 @Composable
-private fun PermissionsCardBody() {
+private fun PermissionsCardBody(showDeviceAdmin: Boolean = true) {
     val context = LocalContext.current
     var refreshKey by remember { mutableIntStateOf(0) }
     val accOk = remember(refreshKey) { PermissionHelper.isAccessibilityEnabled(context) }
@@ -667,9 +583,11 @@ private fun PermissionsCardBody() {
         PermissionHelper.openUsageAccessSettings(context)
         refreshKey++
     }
-    PermRow("Device Admin (Uninstall Protection)", adminOk) {
-        PermissionHelper.requestDeviceAdmin(context)
-        refreshKey++
+    if (showDeviceAdmin) {
+        PermRow("Device Admin (Uninstall Protection)", adminOk) {
+            PermissionHelper.requestDeviceAdmin(context)
+            refreshKey++
+        }
     }
     TextButton(onClick = { refreshKey++ }) {
         Text("Refresh Permission Status", color = FgTeal, fontSize = 12.sp)
@@ -1277,6 +1195,12 @@ private fun ShieldTab(
     onRequireUnlock: () -> Unit
 ) {
     val context = LocalContext.current
+    var enablingProtectionFlow by remember { mutableStateOf(false) }
+    var newRecoveryCode by remember { mutableStateOf("") }
+
+    if (config.uninstallProtectionEnabled && enablingProtectionFlow) {
+        enablingProtectionFlow = false
+    }
 
     SectionCard("In-App Software Update (v${UpdateChecker.CURRENT_APP_VERSION})") {
         val infoTxt = if (updateInfo?.updateAvailable == true) {
@@ -1304,95 +1228,213 @@ private fun ShieldTab(
         }
     }
 
-    SectionCard("Uninstall & Settings Protection Mode") {
-        val activeTxt = when (config.partner.mode) {
-            ProtectionMode.MASTER_PASSWORD -> "Active: Master Password"
-            ProtectionMode.TELEGRAM -> "Active: Telegram Partner (${config.partner.partnerName}, ${SecurityManager.maskChatId(config.partner.target)})"
-            ProtectionMode.EMAIL -> "Active: Email Partner (${config.partner.partnerName}, ${SecurityManager.maskEmail(config.partner.target)})"
-        }
-        Text(activeTxt, color = FgTeal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        if (!unlocked) {
-            Text("Unlock with your currently active mode to switch protection modes or disable uninstall shield.", color = FgMuted, fontSize = 12.sp)
+    SectionCard("Uninstall & Settings Protection") {
+        if (!config.uninstallProtectionEnabled && !enablingProtectionFlow) {
+            Text("Uninstall Protection: OFF (Default)", color = FgAmber, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(
+                "Deleting schedules/apps/sites, changing settings, and uninstalling FocusGuard are currently open. Enable Uninstall Protection to lock them behind Master Password, Telegram, or Email Partner.",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
             Button(
-                onClick = onRequireUnlock,
-                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                onClick = {
+                    onConfirmAction(
+                        "Enable Uninstall Protection?",
+                        "Once enabled, deleting rules, changing settings, and uninstalling FocusGuard will require your chosen protection method.\nWait 10 seconds and tap Yes to select Master Password, Telegram, or Email.",
+                        "Yes, I'm Sure — Continue"
+                    ) {
+                        enablingProtectionFlow = true
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Unlock to Change Protection Mode")
+                Text("Enable Uninstall Protection", fontWeight = FontWeight.SemiBold)
+            }
+        } else if (!config.uninstallProtectionEnabled && enablingProtectionFlow) {
+            Text("Step 2: Choose Protection Type", color = FgTeal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(
+                "Select Master Password, Telegram, or Email below and complete setup to turn Uninstall Protection ON.",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
+            PartnerSetupWidget(
+                config = config,
+                unlocked = true,
+                enablingFlow = true,
+                repo = repo,
+                onConfirmAction = onConfirmAction,
+                onProtectionActivated = { rec ->
+                    enablingProtectionFlow = false
+                    if (rec.isNotEmpty()) newRecoveryCode = rec
+                    if (!PermissionHelper.isDeviceAdminActive(context)) {
+                        PermissionHelper.requestDeviceAdmin(context)
+                    }
+                },
+                onNotify = onNotify
+            )
+            OutlinedButton(
+                onClick = { enablingProtectionFlow = false },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cancel", color = FgMuted)
             }
         } else {
-            PartnerSetupWidget(config = config, unlocked = unlocked, repo = repo, onConfirmAction = onConfirmAction, onNotify = onNotify)
-        }
-    }
-
-    SectionCard("Device Admin Uninstall Shield & Emergency Escape") {
-        val adminActive = PermissionHelper.isDeviceAdminActive(context)
-        Text(
-            if (adminActive) "Device Admin Uninstall Protection: ENABLED" else "Device Admin Uninstall Protection: NOT ENABLED",
-            color = if (adminActive) FgTeal else FgAmber,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!adminActive) {
+            val activeTxt = when (config.partner.mode) {
+                ProtectionMode.MASTER_PASSWORD -> "Active: Master Password"
+                ProtectionMode.TELEGRAM -> "Active: Telegram Partner (${config.partner.partnerName}, ${SecurityManager.maskChatId(config.partner.target)})"
+                ProtectionMode.EMAIL -> "Active: Email Partner (${config.partner.partnerName}, ${SecurityManager.maskEmail(config.partner.target)})"
+            }
+            Text(activeTxt, color = FgTeal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            if (!unlocked) {
+                Text("Unlock with your currently active mode to switch protection modes or turn Uninstall Protection OFF.", color = FgMuted, fontSize = 12.sp)
                 Button(
-                    onClick = { PermissionHelper.requestDeviceAdmin(context) },
+                    onClick = onRequireUnlock,
                     colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
                 ) {
-                    Text("Enable Uninstall Shield")
+                    Text("Unlock to Change / Disable Protection")
                 }
             } else {
-                OutlinedButton(
-                    onClick = {
-                        if (!unlocked) {
-                            onNotify("Unlock FocusGuard first before disabling Uninstall Protection.", true)
-                            onRequireUnlock()
-                        } else {
-                            onConfirmAction(
-                                "Deactivate Uninstall Protection?",
-                                "Disabling Device Admin allows FocusGuard to be uninstalled from this phone.\nTake 10 seconds to make sure.",
-                                "Yes, Deactivate Shield"
-                            ) {
-                                PermissionHelper.deactivateDeviceAdmin(context)
-                                onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
-                            }
-                        }
+                PartnerSetupWidget(
+                    config = config,
+                    unlocked = unlocked,
+                    enablingFlow = false,
+                    repo = repo,
+                    onConfirmAction = onConfirmAction,
+                    onProtectionActivated = { rec ->
+                        if (rec.isNotEmpty()) newRecoveryCode = rec
                     },
-                    border = BorderStroke(1.dp, FgDanger)
-                ) {
-                    Text("Deactivate for Uninstall", color = FgDanger)
-                }
-            }
-        }
-
-        if (config.partner.isPartnerActive()) {
-            Spacer(Modifier.height(6.dp))
-            if (config.partner.emergencyUnlockAt > System.currentTimeMillis()) {
-                Text(
-                    "72h Emergency Escape active — unlocks at ${SchedulerEngine.formatTimestamp12h(config.partner.emergencyUnlockAt)}",
-                    color = FgAmber,
-                    fontSize = 12.sp
+                    onNotify = onNotify
                 )
-                OutlinedButton(onClick = {
-                    repo.cancelEmergencyEscape()
-                    onNotify("Emergency Escape cancelled.", false)
-                }) {
-                    Text("Cancel Emergency Escape", color = FgTeal)
-                }
-            } else {
+                Spacer(Modifier.height(4.dp))
                 OutlinedButton(
                     onClick = {
                         onConfirmAction(
-                            "Start 72-Hour Emergency Escape?",
-                            "Your Accountability Partner will be alerted immediately.\nTake 10 seconds to confirm.",
-                            "Yes, Start 72h Escape"
+                            "Turn OFF Uninstall Protection?",
+                            "Disabling Uninstall Protection turns off settings lock, accessibility tamper shield, and Device Admin.\nTake 10 seconds to make sure.",
+                            "Yes, Turn Protection OFF"
                         ) {
-                            repo.startEmergencyEscape()
-                            onNotify("72-hour Emergency Escape started (partner alerted).", false)
+                            runCatching {
+                                repo.disableUninstallProtection()
+                                PermissionHelper.deactivateDeviceAdmin(context)
+                            }
+                                .onSuccess { onNotify("Uninstall Protection is now OFF.", false) }
+                                .onFailure { onNotify(it.message ?: "Could not disable protection.", true) }
                         }
                     },
-                    border = BorderStroke(1.dp, FgAmber)
+                    border = BorderStroke(1.dp, FgDanger),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Start 72h Emergency Escape", color = FgAmber)
+                    Text("Turn OFF Uninstall Protection", color = FgDanger)
+                }
+            }
+        }
+    }
+
+    if (newRecoveryCode.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { newRecoveryCode = "" },
+            containerColor = FgSurface,
+            title = { Text("Save Emergency Recovery Code", color = FgAmber, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Uninstall Protection is now ON! Save this 24-character Emergency Recovery Code offline (shown only once):",
+                        color = FgMuted,
+                        fontSize = 13.sp
+                    )
+                    Text(newRecoveryCode, color = FgText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("FocusGuard Recovery Code", newRecoveryCode))
+                        onNotify("Recovery Code copied to clipboard.", false)
+                    }) {
+                        Text("Copy Recovery Code", color = FgTeal)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { newRecoveryCode = "" },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("I Saved It", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    val adminActive = PermissionHelper.isDeviceAdminActive(context)
+    if (config.uninstallProtectionEnabled || adminActive) {
+        SectionCard("Device Admin Uninstall Shield & Emergency Escape") {
+            Text(
+                if (adminActive) "Device Admin Uninstall Protection: ENABLED" else "Device Admin Uninstall Protection: NOT ENABLED",
+                color = if (adminActive) FgTeal else FgAmber,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!adminActive) {
+                    Button(
+                        onClick = { PermissionHelper.requestDeviceAdmin(context) },
+                        colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                    ) {
+                        Text("Enable Device Admin")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            if (config.uninstallProtectionEnabled && !unlocked) {
+                                onNotify("Unlock FocusGuard first before disabling Uninstall Protection.", true)
+                                onRequireUnlock()
+                            } else {
+                                onConfirmAction(
+                                    "Deactivate Device Admin Shield?",
+                                    "Disabling Device Admin allows FocusGuard to be uninstalled from this phone.\nTake 10 seconds to make sure.",
+                                    "Yes, Deactivate Shield"
+                                ) {
+                                    PermissionHelper.deactivateDeviceAdmin(context)
+                                    onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
+                                }
+                            }
+                        },
+                        border = BorderStroke(1.dp, FgDanger)
+                    ) {
+                        Text("Deactivate Device Admin", color = FgDanger)
+                    }
+                }
+            }
+
+            if (config.uninstallProtectionEnabled && config.partner.isPartnerActive()) {
+                Spacer(Modifier.height(6.dp))
+                if (config.partner.emergencyUnlockAt > System.currentTimeMillis()) {
+                    Text(
+                        "72h Emergency Escape active — unlocks at ${SchedulerEngine.formatTimestamp12h(config.partner.emergencyUnlockAt)}",
+                        color = FgAmber,
+                        fontSize = 12.sp
+                    )
+                    OutlinedButton(onClick = {
+                        repo.cancelEmergencyEscape()
+                        onNotify("Emergency Escape cancelled.", false)
+                    }) {
+                        Text("Cancel Emergency Escape", color = FgTeal)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            onConfirmAction(
+                                "Start 72-Hour Emergency Escape?",
+                                "Your Accountability Partner will be alerted immediately.\nTake 10 seconds to confirm.",
+                                "Yes, Start 72h Escape"
+                            ) {
+                                repo.startEmergencyEscape()
+                                onNotify("72-hour Emergency Escape started (partner alerted).", false)
+                            }
+                        },
+                        border = BorderStroke(1.dp, FgAmber)
+                    ) {
+                        Text("Start 72h Emergency Escape", color = FgAmber)
+                    }
                 }
             }
         }
@@ -1403,13 +1445,19 @@ private fun ShieldTab(
 private fun PartnerSetupWidget(
     config: FocusConfig,
     unlocked: Boolean,
+    enablingFlow: Boolean = false,
     repo: ConfigRepository,
     onConfirmAction: ((String, String, String, () -> Unit) -> Unit)? = null,
+    onProtectionActivated: ((String) -> Unit)? = null,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedMode by remember(config.partner.mode) { mutableStateOf(config.partner.mode) }
+    var selectedMode by remember(config.partner.mode, enablingFlow) {
+        mutableStateOf(if (enablingFlow) ProtectionMode.MASTER_PASSWORD else config.partner.mode)
+    }
+    var masterPass1 by remember { mutableStateOf("") }
+    var masterPass2 by remember { mutableStateOf("") }
     var partnerName by remember { mutableStateOf(config.partner.partnerName) }
     var emailInput by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
@@ -1434,7 +1482,58 @@ private fun PartnerSetupWidget(
 
     when (selectedMode) {
         ProtectionMode.MASTER_PASSWORD -> {
-            if (config.partner.isPartnerActive()) {
+            val needsPasswordSetup = enablingFlow || (config.partner.isPartnerActive() && config.passwordHash.isBlank())
+            if (needsPasswordSetup) {
+                val hasExistingPw = config.passwordHash.isNotBlank()
+                Text(
+                    if (hasExistingPw) {
+                        "Set a new Master Password (min 8 chars), or leave blank to reuse your saved password."
+                    } else {
+                        "Set a Master Password (min 8 chars) to lock deleting rules, settings, and uninstalling."
+                    },
+                    color = FgMuted,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = masterPass1,
+                    onValueChange = { masterPass1 = it },
+                    label = { Text(if (hasExistingPw) "New Password (optional)" else "Master Password (min 8 chars)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (masterPass1.isNotEmpty() || !hasExistingPw) {
+                    OutlinedTextField(
+                        value = masterPass2,
+                        onValueChange = { masterPass2 = it },
+                        label = { Text("Confirm Master Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        if (masterPass1.isNotEmpty() && masterPass1 != masterPass2) {
+                            onNotify("Passwords do not match.", true)
+                            return@Button
+                        }
+                        runCatching { repo.enableMasterPasswordProtection(masterPass1) }
+                            .onSuccess { rec ->
+                                masterPass1 = ""
+                                masterPass2 = ""
+                                onProtectionActivated?.invoke(rec)
+                                onNotify("Uninstall Protection is now ON (Master Password mode)!", false)
+                            }
+                            .onFailure { onNotify(it.message ?: "Failed to activate protection.", true) }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Activate Master Password Protection", fontWeight = FontWeight.SemiBold)
+                }
+            } else if (config.partner.isPartnerActive()) {
                 Button(
                     onClick = {
                         val doSwitch = {
@@ -1549,10 +1648,11 @@ private fun PartnerSetupWidget(
             if (awaitingVerify) {
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
-                        .onSuccess {
+                        .onSuccess { rec ->
                             otpCode = ""
                             awaitingVerify = false
-                            onNotify("Zero-Setup Telegram Partner Lock Activated!", false)
+                            onProtectionActivated?.invoke(rec)
+                            onNotify("Zero-Setup Telegram Partner Lock Activated! Uninstall Protection is now ON.", false)
                         }
                         .onFailure { onNotify(it.message ?: "Verification failed.", true) }
                 }
@@ -1605,10 +1705,11 @@ private fun PartnerSetupWidget(
             if (awaitingVerify) {
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
-                        .onSuccess {
+                        .onSuccess { rec ->
                             otpCode = ""
                             awaitingVerify = false
-                            onNotify("Zero-Setup Email Partner Lock Activated!", false)
+                            onProtectionActivated?.invoke(rec)
+                            onNotify("Zero-Setup Email Partner Lock Activated! Uninstall Protection is now ON.", false)
                         }
                         .onFailure { onNotify(it.message ?: "Verification failed.", true) }
                 }

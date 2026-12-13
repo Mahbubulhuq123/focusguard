@@ -14,7 +14,7 @@ const {
 function main() {
   const dataDir = process.argv[2] || process.env.FOCUSGUARD_DATA_DIR || 'C:\\ProgramData\\FocusGuard';
   const password = process.env.FOCUSGUARD_INIT_PASSWORD || '';
-  if (password.length < 8) {
+  if (password.length > 0 && password.length < 8) {
     console.error('Master password must be at least 8 characters.');
     process.exit(1);
   }
@@ -28,9 +28,10 @@ function main() {
   const recoveryCode = generateRecoveryCode();
 
   const cfg = createDefaultConfig({
-    passwordHash: hashSecret(password),
+    passwordHash: password.length >= 8 ? hashSecret(password) : '',
     recoveryHash: hashSecret(recoveryCode),
-    heartbeatToken
+    heartbeatToken,
+    uninstallProtectionEnabled: false
   });
 
   fs.writeFileSync(paths.secretKeyPath, secretKey, 'utf8');

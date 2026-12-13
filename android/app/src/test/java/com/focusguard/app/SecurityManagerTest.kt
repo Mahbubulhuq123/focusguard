@@ -2,6 +2,8 @@ package com.focusguard.app
 
 import com.focusguard.app.core.OtpManager
 import com.focusguard.app.core.SecurityManager
+import com.focusguard.app.model.FocusConfig
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,5 +66,23 @@ class SecurityManagerTest {
     fun maskingHelpersHideSensitiveParts() {
         assertEquals("pa***@gmail.com", SecurityManager.maskEmail("partner@gmail.com"))
         assertEquals("****6789", SecurityManager.maskChatId("123456789"))
+    }
+
+    @Test
+    fun focusConfigDefaultsToProtectionOffAndPreservesLegacyInstalls() {
+        val fresh = FocusConfig()
+        assertFalse(fresh.uninstallProtectionEnabled)
+        assertFalse(fresh.protectionLocked)
+
+        val roundTrip = FocusConfig.fromJson(fresh.toJson())
+        assertFalse(roundTrip.uninstallProtectionEnabled)
+
+        // Legacy v1.1.x config without uninstallProtectionEnabled key stays protected
+        val legacyJson = JSONObject(
+            """{"setupCompleted":true,"passwordHash":"abc123","protectionLocked":true}"""
+        )
+        val migrated = FocusConfig.fromJson(legacyJson)
+        assertTrue(migrated.uninstallProtectionEnabled)
+        assertTrue(migrated.protectionLocked)
     }
 }

@@ -20,7 +20,8 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
     recoveryHash: hashSecret(recoveryCode),
-    heartbeatToken
+    heartbeatToken,
+    uninstallProtectionEnabled: true
   });
   saveConfig(tmpDir, cfg, secretKey);
 
@@ -174,7 +175,8 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
     recoveryHash: hashSecret(recoveryCode),
-    heartbeatToken
+    heartbeatToken,
+    uninstallProtectionEnabled: true
   });
   saveConfig(tmpDir, cfg, secretKey);
 
@@ -515,7 +517,8 @@ test('daemon supports Email OTP (Resend, Brevo, SMTP), protects API key, and swi
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
     recoveryHash: hashSecret(recoveryCode),
-    heartbeatToken
+    heartbeatToken,
+    uninstallProtectionEnabled: true
   });
   saveConfig(tmpDir, cfg, secretKey);
 
@@ -702,7 +705,8 @@ test('daemon zero-setup managed Email & Telegram relay requires unlocking with a
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
     recoveryHash: hashSecret(recoveryCode),
-    heartbeatToken
+    heartbeatToken,
+    uninstallProtectionEnabled: true
   });
   saveConfig(tmpDir, cfg, secretKey);
 
@@ -890,7 +894,7 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.1.1';
+  let fakeLatest = 'v1.2.0';
   const app = createServer({
     dataDir: tmpDir,
     port: 0,
@@ -917,6 +921,108 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     assert.equal(hasNew.updateAvailable, true);
     assert.equal(hasNew.recommendedMode, 'github');
     assert.equal(hasNew.latestVersion, 'v1.3.0');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('uninstall protection starts OFF by default, locks when enabled, and unlocks cleanly when disabled', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-defaultoff-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+
+  const cfg = createDefaultConfig({
+    passwordHash: '',
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken
+  });
+  assert.equal(cfg.uninstallProtectionEnabled, false);
+  saveConfig(tmpDir, cfg, secretKey);
+
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  try {
+    const st0 = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(st0.uninstallProtectionEnabled, false);
+    assert.equal(st0.hasMasterPassword, false);
+
+    // While OFF, editing config and uninstalling require no password/token
+    const openPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedDomains: ['reddit.com'] })
+    });
+    assert.equal(openPut.status, 200);
+    assert.deepEqual((await openPut.json()).blockedDomains, ['reddit.com']);
+
+    const openUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(openUninst.status, 200);
+    assert.equal((await openUninst.json()).method, 'unprotected');
+
+    // Enabling Master Password protection rejects short passwords, then locks everything when valid
+    const shortPw = await fetch(`${base}/api/protection/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'short' })
+    });
+    assert.equal(shortPw.status, 400);
+
+    const enRes = await fetch(`${base}/api/protection/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'FocusLock!2026' })
+    });
+    assert.equal(enRes.status, 200);
+    const stOn = await enRes.json();
+    assert.equal(stOn.uninstallProtectionEnabled, true);
+    assert.equal(stOn.hasMasterPassword, true);
+
+    // Now PUT /api/config and /api/uninstall reject unauthenticated callers
+    const lockedPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedDomains: [] })
+    });
+    assert.equal(lockedPut.status, 401);
+
+    const lockedUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(lockedUninst.status, 401);
+
+    // Unlock with Master Password -> disable protection -> open again
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'FocusLock!2026' })
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+
+    const disRes = await fetch(`${base}/api/protection/disable`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(disRes.status, 200);
+    const stOff = await disRes.json();
+    assert.equal(stOff.uninstallProtectionEnabled, false);
+
+    const openAgainPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedDomains: ['x.com'] })
+    });
+    assert.equal(openAgainPut.status, 200);
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

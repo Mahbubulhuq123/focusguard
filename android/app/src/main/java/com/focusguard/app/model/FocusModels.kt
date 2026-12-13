@@ -213,11 +213,12 @@ data class PartnerConfig(
 
 data class FocusConfig(
     val setupCompleted: Boolean = false,
+    val uninstallProtectionEnabled: Boolean = false,
     val passwordHash: String = "",
     val passwordSalt: String = "",
     val recoveryHash: String = "",
     val recoverySalt: String = "",
-    val protectionLocked: Boolean = true,
+    val protectionLocked: Boolean = false,
     val quickLockUntilMs: Long = 0L,
     val usageLockUntilMs: Long = 0L,
     val usageLockLabel: String = "",
@@ -230,6 +231,7 @@ data class FocusConfig(
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("setupCompleted", setupCompleted)
+        put("uninstallProtectionEnabled", uninstallProtectionEnabled)
         put("passwordHash", passwordHash)
         put("passwordSalt", passwordSalt)
         put("recoveryHash", recoveryHash)
@@ -281,13 +283,22 @@ data class FocusConfig(
             }
             val hasDomains = obj.has("blockedDomains")
             val hasPackages = obj.has("blockedPackages")
+            val setupCompleted = obj.optBoolean("setupCompleted", false)
+            val passwordHash = obj.optString("passwordHash", "")
+            val partner = PartnerConfig.fromJson(obj.optJSONObject("partner"))
+            val uninstallProtectionEnabled = if (obj.has("uninstallProtectionEnabled")) {
+                obj.optBoolean("uninstallProtectionEnabled", false)
+            } else {
+                setupCompleted && (partner.isPartnerActive() || passwordHash.isNotBlank())
+            }
             return FocusConfig(
-                setupCompleted = obj.optBoolean("setupCompleted", false),
-                passwordHash = obj.optString("passwordHash", ""),
+                setupCompleted = setupCompleted,
+                uninstallProtectionEnabled = uninstallProtectionEnabled,
+                passwordHash = passwordHash,
                 passwordSalt = obj.optString("passwordSalt", ""),
                 recoveryHash = obj.optString("recoveryHash", ""),
                 recoverySalt = obj.optString("recoverySalt", ""),
-                protectionLocked = obj.optBoolean("protectionLocked", true),
+                protectionLocked = obj.optBoolean("protectionLocked", uninstallProtectionEnabled),
                 quickLockUntilMs = obj.optLong("quickLockUntilMs", 0L),
                 usageLockUntilMs = obj.optLong("usageLockUntilMs", 0L),
                 usageLockLabel = obj.optString("usageLockLabel", ""),
@@ -296,7 +307,7 @@ data class FocusConfig(
                 schedules = schedules,
                 usageLockouts = usageLockouts,
                 youtube = YoutubeConfig.fromJson(obj.optJSONObject("youtube")),
-                partner = PartnerConfig.fromJson(obj.optJSONObject("partner"))
+                partner = partner
             )
         }
     }

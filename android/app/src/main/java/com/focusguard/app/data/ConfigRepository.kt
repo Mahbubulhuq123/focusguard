@@ -76,7 +76,7 @@ class ConfigRepository private constructor(context: Context) {
 
     fun isUnlockedNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         val cfg = _config.value
-        if (!cfg.setupCompleted) return true
+        if (!cfg.setupCompleted || !cfg.uninstallProtectionEnabled) return true
         if (cfg.partner.emergencyUnlockAt in 1..nowMs) {
             return true
         }
@@ -120,9 +120,81 @@ class ConfigRepository private constructor(context: Context) {
         return recoveryCode
     }
 
+    fun completeQuickOnboarding() {
+        val cur = _config.value
+        save(cur.copy(setupCompleted = true, uninstallProtectionEnabled = false, protectionLocked = false))
+    }
+
     fun completeOnboarding() {
         val cur = _config.value
-        save(cur.copy(setupCompleted = true, protectionLocked = true))
+        save(cur.copy(setupCompleted = true, uninstallProtectionEnabled = true, protectionLocked = true))
+        lockNow()
+    }
+
+    /** Activates Uninstall Protection with Master Password. Returns a newly generated Recovery Code if none existed. */
+    fun enableMasterPasswordProtection(password: String): String {
+        val cur = _config.value
+        if (cur.uninstallProtectionEnabled) requireUnlocked()
+        val rawPass = password.trim()
+        val nextPassHash: String
+        val nextPassSalt: String
+        if (rawPass.isNotEmpty()) {
+            require(rawPass.length >= 8) { "Master Password must be at least 8 characters." }
+            val hashed = SecurityManager.hashSecret(rawPass)
+            nextPassHash = hashed.hashHex
+            nextPassSalt = hashed.saltHex
+        } else {
+            require(cur.passwordHash.isNotBlank() && cur.passwordSalt.isNotBlank()) {
+                "Set a Master Password (min 8 characters) to enable protection."
+            }
+            nextPassHash = cur.passwordHash
+            nextPassSalt = cur.passwordSalt
+        }
+        var newRecoveryCode = ""
+        var nextRecHash = cur.recoveryHash
+        var nextRecSalt = cur.recoverySalt
+        if (nextRecHash.isBlank() || nextRecSalt.isBlank()) {
+            newRecoveryCode = SecurityManager.generateRecoveryCode()
+            val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(newRecoveryCode))
+            nextRecHash = recHashed.hashHex
+            nextRecSalt = recHashed.saltHex
+        }
+        if (cur.partner.isPartnerActive()) sendAlertAsync("disabled")
+        save(
+            cur.copy(
+                setupCompleted = true,
+                uninstallProtectionEnabled = true,
+                protectionLocked = true,
+                passwordHash = nextPassHash,
+                passwordSalt = nextPassSalt,
+                recoveryHash = nextRecHash,
+                recoverySalt = nextRecSalt,
+                partner = PartnerConfig(
+                    mode = ProtectionMode.MASTER_PASSWORD,
+                    relayUrl = cur.partner.relayUrl
+                )
+            )
+        )
+        lockNow()
+        return newRecoveryCode
+    }
+
+    /** Turns Uninstall Protection OFF completely (requires active unlock). */
+    fun disableUninstallProtection() {
+        requireUnlocked()
+        val cur = _config.value
+        if (cur.partner.isPartnerActive()) sendAlertAsync("disabled")
+        save(
+            cur.copy(
+                setupCompleted = true,
+                uninstallProtectionEnabled = false,
+                protectionLocked = false,
+                partner = PartnerConfig(
+                    mode = ProtectionMode.MASTER_PASSWORD,
+                    relayUrl = cur.partner.relayUrl
+                )
+            )
+        )
         lockNow()
     }
 
@@ -209,15 +281,30 @@ class ConfigRepository private constructor(context: Context) {
         return "6-digit verification code sent to ${if (mode == ProtectionMode.EMAIL) SecurityManager.maskEmail(cleanTarget) else partnerName}."
     }
 
-    /** Confirms 6-digit setup code and activates the new Partner Protection mode. */
-    fun confirmPartnerSetup(code: String) {
+    /** Confirms 6-digit setup code and activates the new Partner Protection mode. Returns Recovery Code if newly created. */
+    fun confirmPartnerSetup(code: String): String {
         requireUnlocked()
         val pending = pendingPartnerSetup ?: throw IllegalStateException("Send a setup code first.")
         val verified = otpManager.verify("setup", code)
         if (!verified.ok) throw SecurityException(verified.error)
         val cur = _config.value
+        val wasOff = !cur.uninstallProtectionEnabled
+        var newRecoveryCode = ""
+        var nextRecHash = cur.recoveryHash
+        var nextRecSalt = cur.recoverySalt
+        if (nextRecHash.isBlank() || nextRecSalt.isBlank()) {
+            newRecoveryCode = SecurityManager.generateRecoveryCode()
+            val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(newRecoveryCode))
+            nextRecHash = recHashed.hashHex
+            nextRecSalt = recHashed.saltHex
+        }
         save(
             cur.copy(
+                setupCompleted = true,
+                uninstallProtectionEnabled = true,
+                protectionLocked = true,
+                recoveryHash = nextRecHash,
+                recoverySalt = nextRecSalt,
                 partner = PartnerConfig(
                     mode = pending.mode,
                     partnerName = pending.partnerName,
@@ -230,17 +317,24 @@ class ConfigRepository private constructor(context: Context) {
             )
         )
         pendingPartnerSetup = null
+        if (wasOff) lockNow()
         sendAlertAsync("setup_complete")
+        return newRecoveryCode
     }
 
     /** Switches protection mode back to Master Password (requires active unlock!). */
     fun switchToMasterPassword() {
         requireUnlocked()
         val cur = _config.value
+        require(cur.passwordHash.isNotBlank() && cur.passwordSalt.isNotBlank()) {
+            "No Master Password set yet. Set one in the Master Password tab first."
+        }
         val wasPartner = cur.partner.isPartnerActive()
         if (wasPartner) sendAlertAsync("disabled")
         save(
             cur.copy(
+                uninstallProtectionEnabled = true,
+                protectionLocked = true,
                 partner = PartnerConfig(
                     mode = ProtectionMode.MASTER_PASSWORD,
                     relayUrl = cur.partner.relayUrl

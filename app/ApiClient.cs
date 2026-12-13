@@ -201,6 +201,18 @@ namespace FocusGuardApp
             return Request("POST", "/api/setup/complete", new Dictionary<string, object>(), true);
         }
 
+        public Dictionary<string, object> EnablePasswordProtection(string password)
+        {
+            var body = new Dictionary<string, object>();
+            body["password"] = password ?? "";
+            return Request("POST", "/api/protection/enable", body, true);
+        }
+
+        public Dictionary<string, object> DisableUninstallProtection()
+        {
+            return Request("POST", "/api/protection/disable", new Dictionary<string, object>(), true);
+        }
+
         public Dictionary<string, object> StartPartnerSetup(string provider, string secret, string target, string partnerName, string senderEmail, string emailService)
         {
             var body = new Dictionary<string, object>();
