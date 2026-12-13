@@ -918,7 +918,7 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.3.1';
+  let fakeLatest = 'v1.3.2';
   let fakeHasAsset = true;
   const app = createServer({
     dataDir: tmpDir,
@@ -1064,6 +1064,53 @@ test('uninstall protection starts OFF by default, locks when enabled, and unlock
       body: JSON.stringify({ blockedDomains: ['x.com'] })
     });
     assert.equal(openAgainPut.status, 200);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/maintenance/self-update returns 409 while updating.lock is active and ignores stale locks', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-updlock-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken
+  }), secretKey);
+
+  const lockFile = path.join(tmpDir, 'updating.lock');
+  fs.writeFileSync(lockFile, String(Date.now()), 'utf8');
+
+  let fakeNow = Date.now();
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true, nowFn: () => fakeNow });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const stBusy = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(stBusy.updateInProgress, true);
+
+    const dupRes = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(dupRes.status, 409);
+    assert.match((await dupRes.json()).error, /already running/i);
+
+    // Advance clock past 10-minute lock expiry -> stale lock no longer blocks update
+    fakeNow += 11 * 60_000;
+    const stFree = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(stFree.updateInProgress, false);
+
+    const okRes = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(okRes.status, 200);
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

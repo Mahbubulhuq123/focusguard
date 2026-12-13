@@ -14,7 +14,7 @@ const {
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, ClockGuard } = require('./scheduler');
-const { Enforcer, applyBrowserPolicies, clearBrowserPolicies, hardenAclsAndService, restoreAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
+const { Enforcer, applyBrowserPolicies, clearBrowserPolicies, hardenAclsAndService, restoreAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, isUpdateInProgress, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
 const { UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
 const {
@@ -358,6 +358,7 @@ function createServer({
       extensionsUnlockUntil: Number(cfg.extensionsUnlockUntil || 0),
       selfUpdateAvailable: true,
       localSourceAvailable: Boolean(resolveTrustedSourceDir(dataDir)),
+      updateInProgress: isUpdateInProgress(dataDir, nowFn()),
       lastUpdateError: readRecentUpdateError(dataDir, nowFn()),
       quickFocusUntil: Number(cfg.quickFocusUntil || 0),
       usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
@@ -864,10 +865,11 @@ function createServer({
           return sendJson(res, 502, { error: `Could not check GitHub Releases: ${ghErr}` });
         }
         const updateAvailable = ghUpdateAvailable || localUpdateAvailable;
-        const recommendedMode = ghUpdateAvailable ? 'github' : (localUpdateAvailable ? 'local' : 'none');
-        const latestVersion = ghUpdateAvailable
-          ? String(gh.latestVersion || '')
-          : (localUpdateAvailable ? `v${localSourceVersion}` : String((gh && gh.latestVersion) || `v${APP_VERSION}`));
+        const preferLocal = localUpdateAvailable && (!ghUpdateAvailable || compareSemver(localSourceVersion, gh.latestVersion) > 0);
+        const recommendedMode = preferLocal ? 'local' : (ghUpdateAvailable ? 'github' : 'none');
+        const latestVersion = preferLocal
+          ? `v${localSourceVersion}`
+          : (ghUpdateAvailable ? String(gh.latestVersion || '') : String((gh && gh.latestVersion) || `v${APP_VERSION}`));
         return sendJson(res, 200, {
           ok: true,
           currentVersion: APP_VERSION,
@@ -875,7 +877,7 @@ function createServer({
           updateAvailable,
           pendingAsset,
           recommendedMode,
-          downloadUrl: ghUpdateAvailable ? String(gh.downloadUrl || '') : '',
+          downloadUrl: recommendedMode === 'github' ? String(gh.downloadUrl || '') : '',
           releasePageUrl: String((gh && gh.releasePageUrl) || 'https://github.com/Mahbubulhuq123/focusguard/releases/latest'),
           localSourceAvailable: Boolean(localSourceVersion),
           localSourceVersion
@@ -889,8 +891,15 @@ function createServer({
         const body = await readJsonBody(req);
         const mode = String(body.mode || 'auto').trim();
         const downloadUrl = String(body.downloadUrl || '').trim();
-        const result = performSelfUpdate(dataDir, { dryRun, mode, downloadUrl });
-        return sendJson(res, 200, { ok: true, ...result });
+        try {
+          const result = performSelfUpdate(dataDir, { dryRun, mode, downloadUrl, nowMs: nowFn() });
+          return sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          if (err && err.statusCode === 409) {
+            return sendJson(res, 409, { error: err.message });
+          }
+          throw err;
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/maintenance/prepare-update') {

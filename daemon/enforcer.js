@@ -320,7 +320,25 @@ async function checkGithubUpdate(currentVersion, { repo = DEFAULT_GITHUB_REPO, r
   };
 }
 
-function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl = '', repo = DEFAULT_GITHUB_REPO } = {}) {
+const UPDATE_LOCK_MAX_AGE_MS = 10 * 60_000;
+
+function isUpdateInProgress(dataDir, nowMs = Date.now()) {
+  const lockPath = path.join(dataDir, 'updating.lock');
+  try {
+    if (!fs.existsSync(lockPath)) return false;
+    const stat = fs.statSync(lockPath);
+    return nowMs - stat.mtimeMs < UPDATE_LOCK_MAX_AGE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl = '', repo = DEFAULT_GITHUB_REPO, nowMs = Date.now() } = {}) {
+  if (isUpdateInProgress(dataDir, nowMs)) {
+    const err = new Error('An update is already running in the background. Please wait 1-2 minutes for it to finish.');
+    err.statusCode = 409;
+    throw err;
+  }
   const localSource = resolveTrustedSourceDir(dataDir);
   const cleanUrl = String(downloadUrl || '').trim();
   if (cleanUrl && !isAllowedReleaseDownloadUrl(cleanUrl, repo)) {
@@ -359,6 +377,7 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
     const safeRepo = String(repo || DEFAULT_GITHUB_REPO).replace(/'/g, "''");
     const ghPs = [
       "$ErrorActionPreference = 'Stop'",
+      "$ProgressPreference = 'SilentlyContinue'",
       '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
       `$DownloadUrl = '${safeUrl}'`,
       `$Repo = '${safeRepo}'`,
@@ -404,7 +423,9 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
       '}'
     ].join('\r\n') + '\r\n';
     fs.writeFileSync(ghScriptPath, ghPs, 'utf8');
-    fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from GitHub (${cleanUrl || repo})\r\n`, 'utf8');
+    try {
+      fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from GitHub (${cleanUrl || repo})\r\n`, 'utf8');
+    } catch { /* ignore transient EBUSY if another handle briefly inspects update.log */ }
     cmdLines = [
       '@echo off',
       `"${psExe}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${ghScriptPath}" >> "${logPath}" 2>&1`,
@@ -414,7 +435,9 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
     ].join('\r\n') + '\r\n';
   } else {
     const scriptPath = path.join(localSource, 'scripts', 'update.ps1');
-    fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from ${localSource}\r\n`, 'utf8');
+    try {
+      fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from ${localSource}\r\n`, 'utf8');
+    } catch { /* ignore transient EBUSY */ }
     cmdLines = [
       '@echo off',
       `"${psExe}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" -Silent -NoLaunchApp >> "${logPath}" 2>&1`,
@@ -622,6 +645,7 @@ module.exports = {
   checkGithubUpdate,
   resolveTrustedSourceDir,
   getLocalSourceVersion,
+  isUpdateInProgress,
   performSelfUpdate,
   prepareUpdate,
   performUninstall,

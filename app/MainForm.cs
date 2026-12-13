@@ -2050,7 +2050,7 @@ namespace FocusGuardApp
                             // Launch a hidden watcher in this interactive desktop session (Session 1) to reopen FocusGuardApp.exe once SYSTEM finishes rebuilding it.
                             string psCmd =
                                 "Start-Sleep -Seconds 2; " +
-                                "for ($i = 0; $i -lt 90; $i++) { " +
+                                "for ($i = 0; $i -lt 300; $i++) { " +
                                 "  if (-not (Test-Path 'C:\\ProgramData\\FocusGuard\\updating.lock')) { " +
                                 "    try { Invoke-RestMethod 'http://127.0.0.1:48291/api/status' -TimeoutSec 2 | Out-Null; " +
                                 "      if (Test-Path 'C:\\ProgramData\\FocusGuard\\app\\FocusGuardApp.exe') { " +
@@ -3270,8 +3270,14 @@ namespace FocusGuardApp
                     : "Shield Lock not activated yet.";
 
                 bool hasLocalSrc = GetBool(_status, "localSourceAvailable");
-                _btnSelfUpdate.Enabled = true;
-                if (string.IsNullOrEmpty(_latestUpdateUrl))
+                bool updBusy = GetBool(_status, "updateInProgress");
+                _btnSelfUpdate.Enabled = !updBusy;
+                _btnSelfUpdate.Text = updBusy ? "Updating in Background..." : "Update FocusGuard Now";
+                if (updBusy)
+                {
+                    _lblUpdateInfo.Text = "FocusGuard is updating in the background. Please wait — the app will reopen automatically.";
+                }
+                else if (string.IsNullOrEmpty(_latestUpdateUrl))
                 {
                     _lblUpdateInfo.Text = hasLocalSrc
                         ? "Always ready — updates silently in-app from local folder or GitHub Releases (no CMD, no UAC, no OTP)."

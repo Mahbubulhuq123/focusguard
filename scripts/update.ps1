@@ -55,16 +55,9 @@ try {
     if ($isSystem) {
         # In-app silent self-update spawned by FocusGuardService (already NT AUTHORITY\SYSTEM).
         Start-Sleep -Seconds 2
-        Stop-Process -Name 'FocusGuardApp' -Force -ErrorAction SilentlyContinue
+        Stop-FocusGuardAppAndWait
         Invoke-Native 'schtasks.exe' @('/Change', '/TN', 'FocusGuardWatchdog', '/DISABLE') | Out-Null
-        if ($svc -and $svc.Status -ne 'Stopped') {
-            Invoke-Native 'sc.exe' @('stop', 'FocusGuardService') | Out-Null
-            for ($i = 0; $i -lt 30; $i++) {
-                Start-Sleep -Milliseconds 500
-                $cur = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
-                if (-not $cur -or $cur.Status -eq 'Stopped') { break }
-            }
-        }
+        Stop-FocusGuardServiceAndWait
     } elseif ($daemonReachable) {
         $prepared = $false
         $tokenPath = Join-Path $DataDir 'extension\token.json'
@@ -129,6 +122,7 @@ try {
             $cur = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
             if (-not $cur -or $cur.Status -eq 'Stopped') { break }
         }
+        Stop-FocusGuardServiceAndWait
     } else {
         Write-Host 'Daemon is not responding on port 48291 — entering automatic Administrator repair mode...' -ForegroundColor Yellow
 

@@ -64,8 +64,39 @@ function Stop-FocusGuardAppAndWait {
     Start-Sleep -Milliseconds 300
 }
 
+function Stop-FocusGuardServiceAndWait {
+    $svc = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne 'Stopped') {
+        Invoke-Native 'sc.exe' @('stop', 'FocusGuardService') | Out-Null
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 500
+            $cur = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
+            if (-not $cur -or $cur.Status -eq 'Stopped') { break }
+        }
+    }
+    # Ensure FocusGuardService.exe process and child daemon node.exe have released all file handles.
+    for ($i = 0; $i -lt 25; $i++) {
+        if (-not (Get-Process -Name 'FocusGuardService' -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (Get-Process -Name 'FocusGuardService' -ErrorAction SilentlyContinue) {
+        Stop-Process -Name 'FocusGuardService' -Force -ErrorAction SilentlyContinue
+        for ($i = 0; $i -lt 10; $i++) {
+            if (-not (Get-Process -Name 'FocusGuardService' -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    try {
+        Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine -match 'FocusGuard\\daemon' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } catch { }
+    Start-Sleep -Milliseconds 400
+}
+
 function Copy-FocusGuardRuntime([string]$RepoRoot, [string]$DataDir, [string]$NodeExe) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Stop-FocusGuardServiceAndWait
     Stop-FocusGuardAppAndWait
 
     # Preserve existing extension/token.json during updates so browsers keep valid heartbeats.
@@ -80,8 +111,9 @@ function Copy-FocusGuardRuntime([string]$RepoRoot, [string]$DataDir, [string]$No
         $dest = Join-Path $DataDir $sub
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         $roboArgs = @($src, $dest, '/MIR', '/R:5', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+        if ($sub -eq 'app')       { $roboArgs += @('/XF', 'FocusGuardApp.exe') }
         if ($sub -eq 'extension') { $roboArgs += @('/XF', 'token.json') }
-        if ($sub -eq 'service')   { $roboArgs += @('/XF', 'node-path.txt') }
+        if ($sub -eq 'service')   { $roboArgs += @('/XF', 'node-path.txt', 'FocusGuardService.exe') }
         $rc = Invoke-Native 'robocopy.exe' $roboArgs
         if ($rc -ge 8) {
             throw "Failed to sync $sub directory into $dest (robocopy exit code $rc)."
@@ -117,9 +149,12 @@ function Build-FocusGuardService([string]$DataDir) {
     }
     $svcOut = Join-Path $DataDir 'service\FocusGuardService.exe'
     $svcSrc = Join-Path $DataDir 'service\FocusGuardService.cs'
-    & $cscExe /nologo /target:exe /r:System.ServiceProcess.dll "/out:$svcOut" $svcSrc
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile FocusGuardService.cs.' }
-    return $svcOut
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $cscExe /nologo /target:exe /r:System.ServiceProcess.dll "/out:$svcOut" $svcSrc
+        if ($LASTEXITCODE -eq 0) { return $svcOut }
+        Start-Sleep -Seconds 1
+    }
+    throw 'Failed to compile FocusGuardService.cs.'
 }
 
 function Build-FocusGuardApp([string]$DataDir) {
@@ -133,9 +168,12 @@ function Build-FocusGuardApp([string]$DataDir) {
     $src1 = Join-Path $appDir 'Program.cs'
     $src2 = Join-Path $appDir 'ApiClient.cs'
     $src3 = Join-Path $appDir 'MainForm.cs'
-    & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$appOut" $src1 $src2 $src3
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile FocusGuardApp.exe.' }
-    return $appOut
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$appOut" $src1 $src2 $src3
+        if ($LASTEXITCODE -eq 0) { return $appOut }
+        Start-Sleep -Seconds 1
+    }
+    throw 'Failed to compile FocusGuardApp.exe.'
 }
 
 function Register-FocusGuardWatchdog([string]$DataDir) {
