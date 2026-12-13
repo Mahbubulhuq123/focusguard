@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const https = require('node:https');
 const path = require('node:path');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { applyHostsContent, YOUTUBE_DOMAINS } = require('./hosts');
@@ -8,6 +9,7 @@ const { domainMatchesList } = require('./usage');
 
 const DEFAULT_HOSTS_PATH = 'C:\\Windows\\System32\\drivers\\etc\\hosts';
 const HEARTBEAT_TIMEOUT_MS = 45_000;
+const DEFAULT_GITHUB_REPO = String(process.env.FOCUSGUARD_GITHUB_REPO || 'Mahbubulhuq123/focusguard').trim();
 
 const BROWSER_PROCESSES = {
   chrome: 'chrome.exe',
@@ -196,28 +198,200 @@ function resolveTrustedSourceDir(dataDir) {
   }
 }
 
-function performSelfUpdate(dataDir, { dryRun = false } = {}) {
-  const sourceDir = resolveTrustedSourceDir(dataDir);
-  if (!sourceDir) {
-    throw new Error('Source folder not configured yet. Run Update-FocusGuard.cmd once to enable one-click in-app updates.');
+function compareSemver(a, b) {
+  const pa = String(a || '').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
   }
-  if (dryRun) return { started: true, dryRun: true, sourceDir };
+  return 0;
+}
+
+function isAllowedReleaseDownloadUrl(urlStr, repo = DEFAULT_GITHUB_REPO) {
+  let u;
+  try {
+    u = new URL(String(urlStr || '').trim());
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  const cleanRepo = String(repo || DEFAULT_GITHUB_REPO).toLowerCase();
+  if (host === 'github.com') {
+    return u.pathname.toLowerCase().startsWith(`/${cleanRepo}/releases/`);
+  }
+  return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
+}
+
+function httpsRequestRaw(urlStr, method = 'GET', timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request({
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: `${u.pathname}${u.search}`,
+      method,
+      headers: {
+        'User-Agent': 'FocusGuard-Updater/1.1',
+        Accept: 'application/vnd.github+json'
+      },
+      timeout: timeoutMs
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => {
+        if (body.length < 256_000) body += c.toString('utf8');
+      });
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers || {}, body }));
+    });
+    req.on('timeout', () => req.destroy(new Error('Update check timed out')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function checkGithubUpdate(currentVersion, { repo = DEFAULT_GITHUB_REPO, requestFn = httpsRequestRaw } = {}) {
+  const cleanRepo = String(repo || DEFAULT_GITHUB_REPO).trim();
+  const releasePageUrl = `https://github.com/${cleanRepo}/releases/latest`;
+  let latestVersion = '';
+  let downloadUrl = '';
+  let checkedFrom = 'github_api';
+
+  try {
+    const res = await requestFn(`https://api.github.com/repos/${cleanRepo}/releases/latest`, 'GET', 10_000);
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = JSON.parse(res.body || '{}');
+      latestVersion = String(parsed.tag_name || '').trim();
+      const assets = Array.isArray(parsed.assets) ? parsed.assets : [];
+      const winAsset = assets.find((a) => /^FocusGuard-Windows-.*\.zip$/i.test(String(a && a.name ? a.name : '')));
+      if (winAsset && winAsset.browser_download_url && isAllowedReleaseDownloadUrl(winAsset.browser_download_url, cleanRepo)) {
+        downloadUrl = String(winAsset.browser_download_url);
+      }
+    }
+  } catch {
+    // Fall back to redirect-based release tag lookup below
+  }
+
+  if (!latestVersion) {
+    checkedFrom = 'github_redirect';
+    const headRes = await requestFn(releasePageUrl, 'HEAD', 10_000);
+    const loc = String((headRes.headers && headRes.headers.location) || '');
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
+    if (m && m[1]) {
+      latestVersion = decodeURIComponent(m[1]).trim();
+      const candidate = `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(latestVersion)}/FocusGuard-Windows-${encodeURIComponent(latestVersion)}.zip`;
+      if (isAllowedReleaseDownloadUrl(candidate, cleanRepo)) {
+        downloadUrl = candidate;
+      }
+    }
+  }
+
+  const updateAvailable = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0;
+  return {
+    currentVersion: String(currentVersion || ''),
+    latestVersion: latestVersion || String(currentVersion || ''),
+    updateAvailable,
+    downloadUrl,
+    releasePageUrl,
+    checkedFrom
+  };
+}
+
+function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl = '', repo = DEFAULT_GITHUB_REPO } = {}) {
+  const localSource = resolveTrustedSourceDir(dataDir);
+  const cleanUrl = String(downloadUrl || '').trim();
+  if (cleanUrl && !isAllowedReleaseDownloadUrl(cleanUrl, repo)) {
+    throw new Error('Untrusted update download URL rejected.');
+  }
+
+  const cleanMode = mode === 'github' || mode === 'local' ? mode : 'auto';
+  const useGithub = cleanMode === 'github' || (cleanMode !== 'local' && (Boolean(cleanUrl) || !localSource));
+  if (!useGithub && !localSource) {
+    throw new Error('Local source folder not found; switch to GitHub update mode.');
+  }
+
+  if (dryRun) {
+    return {
+      started: true,
+      dryRun: true,
+      sourceType: useGithub ? 'github' : 'local',
+      sourceDir: useGithub ? '' : localSource,
+      downloadUrl: useGithub ? cleanUrl : ''
+    };
+  }
 
   const lockPath = path.join(dataDir, 'updating.lock');
   const logPath = path.join(dataDir, 'update.log');
   const runnerPath = path.join(dataDir, 'run-self-update.cmd');
-  const scriptPath = path.join(sourceDir, 'scripts', 'update.ps1');
   const psExe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 
   fs.writeFileSync(lockPath, String(Date.now()), 'utf8');
-  fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from ${sourceDir}\r\n`, 'utf8');
 
-  const cmdLines = [
-    '@echo off',
-    `"${psExe}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" -Silent -NoLaunchApp >> "${logPath}" 2>&1`,
-    `if exist "${lockPath}" del /f /q "${lockPath}"`,
-    'schtasks.exe /Delete /TN FocusGuardSelfUpdate /F >nul 2>&1'
-  ].join('\r\n') + '\r\n';
+  let cmdLines;
+  if (useGithub) {
+    const ghScriptPath = path.join(dataDir, 'run-github-update.ps1');
+    const safeUrl = cleanUrl.replace(/'/g, "''");
+    const safeRepo = String(repo || DEFAULT_GITHUB_REPO).replace(/'/g, "''");
+    const ghPs = [
+      "$ErrorActionPreference = 'Stop'",
+      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+      `$DownloadUrl = '${safeUrl}'`,
+      `$Repo = '${safeRepo}'`,
+      'if (-not $DownloadUrl) {',
+      '  try {',
+      '    $api = Invoke-RestMethod -Uri ("https://api.github.com/repos/" + $Repo + "/releases/latest") -Headers @{ "User-Agent" = "FocusGuard-Updater" } -TimeoutSec 15',
+      '    $asset = $api.assets | Where-Object { $_.name -like "FocusGuard-Windows-*.zip" } | Select-Object -First 1',
+      '    if ($asset) { $DownloadUrl = [string]$asset.browser_download_url }',
+      '  } catch {',
+      '    $req = [Net.HttpWebRequest]::Create("https://github.com/" + $Repo + "/releases/latest")',
+      '    $req.AllowAutoRedirect = $false',
+      '    $req.Method = "HEAD"',
+      '    $resp = $req.GetResponse()',
+      '    $loc = $resp.Headers["Location"]',
+      '    $resp.Close()',
+      '    if ($loc -match "/releases/tag/([^/?#]+)") {',
+      '      $tag = $Matches[1]',
+      '      $DownloadUrl = "https://github.com/" + $Repo + "/releases/download/" + $tag + "/FocusGuard-Windows-" + $tag + ".zip"',
+      '    }',
+      '  }',
+      '}',
+      'if (-not $DownloadUrl) { throw "Could not resolve FocusGuard Windows Release ZIP URL from GitHub." }',
+      '$StageDir = Join-Path "C:\\ProgramData\\FocusGuard" "update-staging"',
+      'if (Test-Path $StageDir) { Remove-Item -Path $StageDir -Recurse -Force }',
+      'New-Item -ItemType Directory -Path $StageDir -Force | Out-Null',
+      '$ZipFile = Join-Path $StageDir "release.zip"',
+      'Write-Output ("Downloading " + $DownloadUrl)',
+      'Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipFile -UseBasicParsing -TimeoutSec 120',
+      'Expand-Archive -Path $ZipFile -DestinationPath $StageDir -Force',
+      '$UpdScript = Get-ChildItem -Path $StageDir -Recurse -Filter "update.ps1" | Select-Object -First 1 -ExpandProperty FullName',
+      'if (-not $UpdScript) { throw "update.ps1 not found inside downloaded release archive." }',
+      '& "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $UpdScript -Silent -NoLaunchApp',
+      '$exitCode = $LASTEXITCODE',
+      'Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue',
+      'exit $exitCode'
+    ].join('\r\n') + '\r\n';
+    fs.writeFileSync(ghScriptPath, ghPs, 'utf8');
+    fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from GitHub (${cleanUrl || repo})\r\n`, 'utf8');
+    cmdLines = [
+      '@echo off',
+      `"${psExe}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${ghScriptPath}" >> "${logPath}" 2>&1`,
+      `if exist "${ghScriptPath}" del /f /q "${ghScriptPath}"`,
+      `if exist "${lockPath}" del /f /q "${lockPath}"`,
+      'schtasks.exe /Delete /TN FocusGuardSelfUpdate /F >nul 2>&1'
+    ].join('\r\n') + '\r\n';
+  } else {
+    const scriptPath = path.join(localSource, 'scripts', 'update.ps1');
+    fs.writeFileSync(logPath, `[${new Date().toISOString()}] Self-update triggered from ${localSource}\r\n`, 'utf8');
+    cmdLines = [
+      '@echo off',
+      `"${psExe}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" -Silent -NoLaunchApp >> "${logPath}" 2>&1`,
+      `if exist "${lockPath}" del /f /q "${lockPath}"`,
+      'schtasks.exe /Delete /TN FocusGuardSelfUpdate /F >nul 2>&1'
+    ].join('\r\n') + '\r\n';
+  }
   fs.writeFileSync(runnerPath, cmdLines, 'ascii');
 
   // Run via Task Scheduler (SYSTEM, independent of FocusGuardService's process tree & PowerShell ConsoleHost detached-stdio bug).
@@ -232,7 +406,12 @@ function performSelfUpdate(dataDir, { dryRun = false } = {}) {
     try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
     throw new Error('Could not launch FocusGuardSelfUpdate background task.');
   }
-  return { started: true, sourceDir };
+  return {
+    started: true,
+    sourceType: useGithub ? 'github' : 'local',
+    sourceDir: useGithub ? '' : localSource,
+    downloadUrl: useGithub ? cleanUrl : ''
+  };
 }
 
 function prepareUpdate(dataDir, { dryRun = false } = {}) {
@@ -407,6 +586,10 @@ module.exports = {
   lockPartnerKey,
   hardenAclsAndService,
   restoreAclsAndService,
+  DEFAULT_GITHUB_REPO,
+  compareSemver,
+  isAllowedReleaseDownloadUrl,
+  checkGithubUpdate,
   resolveTrustedSourceDir,
   performSelfUpdate,
   prepareUpdate,

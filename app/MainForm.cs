@@ -182,6 +182,8 @@ namespace FocusGuardApp
         // Shield & System controls
         private Label _lblUpdateInfo;
         private Button _btnSelfUpdate;
+        private Button _btnCheckUpdate;
+        private string _latestUpdateUrl = "";
         private Label _lblShieldInfo;
         private Button _btnShieldLock;
         private Button _btnUnlockExt;
@@ -608,7 +610,12 @@ namespace FocusGuardApp
             _btnStopQuick = MakeButton("Stop Quick Focus", Red, Color.White, 145, 34);
             _btnStopQuick.Location = new Point(374, 106);
             _btnStopQuick.Visible = false;
-            _btnStopQuick.Click += delegate { RunApiAction("Stopping Quick Focus...", delegate { return _api.StopFocus(); }, "Quick Focus stopped."); };
+            _btnStopQuick.Click += delegate
+            {
+                if (!ShowAreYouSureDialog("Stop Active Focus Early?",
+                    "You are about to end your active Focus / Regular Lockout early.\r\nTake 10 seconds to make sure you really want to stop.", Orange)) return;
+                RunApiAction("Stopping Quick Focus...", delegate { return _api.StopFocus(); }, "Quick Focus stopped.");
+            };
             cardFocus.Controls.AddRange(new Control[] { _lblFocusState, _lblFocusSub, b25, b50, b90, _btnStopQuick });
             stack.Controls.Add(cardFocus);
 
@@ -718,7 +725,12 @@ namespace FocusGuardApp
             _btnStopLockoutTab.Location = new Point(532, 2);
             _btnStopLockoutTab.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnStopLockoutTab.Visible = false;
-            _btnStopLockoutTab.Click += delegate { RunApiAction("Stopping active lockout...", delegate { return _api.StopFocus(); }, "Active lockout stopped."); };
+            _btnStopLockoutTab.Click += delegate
+            {
+                if (!ShowAreYouSureDialog("Stop Active Lockout Early?",
+                    "You are about to cancel your active lockout before its scheduled end time.\r\nTake 10 seconds to reconsider.", Orange)) return;
+                RunApiAction("Stopping active lockout...", delegate { return _api.StopFocus(); }, "Active lockout stopped.");
+            };
 
             _pnlRegNow.Controls.Add(MakeFieldLabel("Hours:", 0, 50));
             _numRegHours = MakeNumeric(52, 46, 62, 0, 72, 1);
@@ -1361,14 +1373,17 @@ namespace FocusGuardApp
             };
 
             var cardUpdate = MakeCard(760, 118);
-            cardUpdate.Controls.Add(MakeHeading("Software Update (One-Click In-App — No CMD / No OTP)", 16, 12));
-            _lblUpdateInfo = MakeMuted("Updates FocusGuard silently in the background (~10s), preserves all settings, and reopens this app automatically.", 16, 40, 720);
+            cardUpdate.Controls.Add(MakeHeading("Software Update (Always Available In-App — No CMD / No OTP)", 16, 12));
+            _lblUpdateInfo = MakeMuted("Always available — updates silently in-app from GitHub Releases (or local folder), preserves all settings, and reopens automatically.", 16, 40, 720);
             _lblUpdateInfo.Height = 28;
             _lblUpdateInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _btnSelfUpdate = MakeButton("Update FocusGuard Now", Teal, Color.White, 210, 34);
             _btnSelfUpdate.Location = new Point(16, 72);
-            _btnSelfUpdate.Click += delegate { DoSelfUpdate(); };
-            cardUpdate.Controls.AddRange(new Control[] { _lblUpdateInfo, _btnSelfUpdate });
+            _btnSelfUpdate.Click += delegate { DoSelfUpdate("auto", _latestUpdateUrl); };
+            _btnCheckUpdate = MakeButton("Check GitHub Releases", SubBg, TextPrimary, 190, 34);
+            _btnCheckUpdate.Location = new Point(236, 72);
+            _btnCheckUpdate.Click += delegate { DoCheckUpdate(); };
+            cardUpdate.Controls.AddRange(new Control[] { _lblUpdateInfo, _btnSelfUpdate, _btnCheckUpdate });
             stack.Controls.Add(cardUpdate);
 
             var cardShield = MakeCard(760, 122);
@@ -1382,6 +1397,8 @@ namespace FocusGuardApp
             _btnUnlockExt.Location = new Point(252, 72);
             _btnUnlockExt.Click += delegate
             {
+                if (!ShowAreYouSureDialog("Unlock Browser Extensions Page?",
+                    "Temporarily unblocks chrome://extensions, edge://extensions, and brave://extensions for 5 minutes.\r\nTake 10 seconds before weakening browser protection.", Orange)) return;
                 RunApiAction("Unlocking extensions page...", delegate { return _api.UnlockExtensions(); },
                     "Extensions page unlocked for 5 minutes. Reload policies in brave://policy if needed.");
             };
@@ -1752,8 +1769,105 @@ namespace FocusGuardApp
             return GetBool(GetDict(_status, "partner"), "enabled");
         }
 
+        private bool ShowAreYouSureDialog(string title, string description, Color accentColor)
+        {
+            using (var dlg = new Form())
+            {
+                dlg.Text = "FocusGuard — Defense Shield";
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ShowInTaskbar = false;
+                dlg.ClientSize = new Size(460, 232);
+                dlg.BackColor = BgDark;
+                dlg.ForeColor = TextPrimary;
+                try { int useDark = 1; DwmSetWindowAttribute(dlg.Handle, 20, ref useDark, sizeof(int)); } catch { }
+
+                var lblTag = new Label
+                {
+                    Text = "FOCUS DEFENSE SHIELD — ARE YOU SURE?",
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                    ForeColor = accentColor,
+                    Location = new Point(20, 16),
+                    AutoSize = true,
+                    UseMnemonic = false
+                };
+                var lblTitle = new Label
+                {
+                    Text = title,
+                    Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                    ForeColor = TextPrimary,
+                    Location = new Point(20, 40),
+                    Size = new Size(420, 28),
+                    UseMnemonic = false
+                };
+                var lblBody = new Label
+                {
+                    Text = description,
+                    Font = new Font("Segoe UI", 9.5f),
+                    ForeColor = TextMuted,
+                    Location = new Point(20, 74),
+                    Size = new Size(420, 62),
+                    UseMnemonic = false
+                };
+                var lblHint = new Label
+                {
+                    Text = "Pause 10 seconds to confirm you genuinely need this change.",
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    ForeColor = Orange,
+                    Location = new Point(20, 144),
+                    Size = new Size(420, 20),
+                    UseMnemonic = false
+                };
+
+                var btnCancel = MakeButton("Stay Focused (Cancel)", Teal, Color.White, 190, 36);
+                btnCancel.Location = new Point(20, 178);
+                btnCancel.DialogResult = DialogResult.Cancel;
+
+                var btnProceed = MakeButton("Wait 10s...", accentColor, Color.White, 218, 36);
+                btnProceed.Location = new Point(222, 178);
+                btnProceed.Enabled = false;
+                btnProceed.DialogResult = DialogResult.OK;
+
+                int remaining = 10;
+                var countdown = new System.Windows.Forms.Timer { Interval = 1000 };
+                countdown.Tick += delegate
+                {
+                    remaining--;
+                    if (remaining <= 0)
+                    {
+                        countdown.Stop();
+                        btnProceed.Text = "Yes, I'm Sure — Continue";
+                        btnProceed.Enabled = true;
+                        lblHint.Text = "Countdown complete. Click Continue to proceed, or Cancel to stay focused.";
+                        lblHint.ForeColor = TextMuted;
+                    }
+                    else
+                    {
+                        btnProceed.Text = string.Format("Wait {0}s...", remaining);
+                    }
+                };
+                dlg.Shown += delegate { countdown.Start(); };
+                dlg.FormClosed += delegate
+                {
+                    countdown.Stop();
+                    countdown.Dispose();
+                };
+
+                dlg.Controls.AddRange(new Control[] { lblTag, lblTitle, lblBody, lblHint, btnCancel, btnProceed });
+                dlg.CancelButton = btnCancel;
+                return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
         private void PromptUnlock()
         {
+            if (!ShowAreYouSureDialog("Unlock FocusGuard Settings?",
+                "Unlocking lets you delete schedules, remove blocked websites/channels, or change protection rules.\r\nAdding new rules or updating FocusGuard never requires unlocking.", Orange))
+            {
+                return;
+            }
             string secret = ShowApprovalDialog("Unlock FocusGuard Settings",
                 "Enter your Master Password or 24-character Emergency Recovery Code:", "Unlock", Teal, "unlock", true);
             if (string.IsNullOrEmpty(secret)) return;
@@ -1794,15 +1908,60 @@ namespace FocusGuardApp
             });
         }
 
+        private void DoCheckUpdate()
+        {
+            ShowBanner("Checking GitHub Releases for updates...", false);
+            if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = false;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var res = _api.CheckForUpdate();
+                    string curVer = GetStr(res, "currentVersion", "");
+                    string latestVer = GetStr(res, "latestVersion", curVer);
+                    bool hasUpd = GetBool(res, "updateAvailable");
+                    string dlUrl = GetStr(res, "downloadUrl", "");
+                    SafeUi(delegate
+                    {
+                        if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
+                        _latestUpdateUrl = hasUpd ? dlUrl : "";
+                        if (hasUpd)
+                        {
+                            _lblUpdateInfo.Text = string.Format("New update available: {0} (current v{1}). Click \"Update FocusGuard Now\" to install in-app.", latestVer, curVer);
+                            ShowBanner(string.Format("Update available: {0}! Click Update FocusGuard Now (no OTP required).", latestVer), false);
+                        }
+                        else
+                        {
+                            _lblUpdateInfo.Text = string.Format("You are up to date (v{0}). You can still click \"Update FocusGuard Now\" anytime to reinstall/refresh.", curVer);
+                            ShowBanner(string.Format("FocusGuard is up to date (v{0}).", curVer), false);
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(delegate
+                    {
+                        if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
+                        ShowBanner("Update check failed: " + ex.Message, true);
+                    });
+                }
+            });
+        }
+
         private void DoSelfUpdate()
         {
-            ShowBanner("Starting silent background update (no CMD / no OTP)... App will reopen automatically.", false);
+            DoSelfUpdate("auto", _latestUpdateUrl);
+        }
+
+        private void DoSelfUpdate(string mode, string downloadUrl)
+        {
+            ShowBanner("Starting silent in-app update (no CMD / no OTP)... App will reopen automatically.", false);
             if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = false;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    _api.TriggerSelfUpdate();
+                    _api.TriggerSelfUpdate(mode, downloadUrl);
                     SafeUi(delegate
                     {
                         try
@@ -2500,16 +2659,13 @@ namespace FocusGuardApp
 
         private void DoStartEmergencyEscape()
         {
-            var ans = MessageBox.Show(this,
-                "Start the 72-hour Emergency Escape countdown?\n\n" +
-                "FocusGuard will immediately notify your Accountability Partner on Telegram. " +
-                "If not cancelled, Master Password unlock will become available after 72 hours.",
-                "72-Hour Emergency Escape",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning);
-            if (ans != DialogResult.Yes) return;
+            if (!ShowAreYouSureDialog("Start 72-Hour Emergency Escape?",
+                "FocusGuard will immediately notify your Accountability Partner.\r\nIf not cancelled, Master Password unlock will open after 72 hours.", Red))
+            {
+                return;
+            }
             RunApiAction("Starting 72h Emergency Escape...", delegate { return _api.StartEmergencyEscape(); },
-                "72-hour Emergency Escape started. Your partner has been notified on Telegram.");
+                "72-hour Emergency Escape started. Your partner has been notified.");
         }
 
         private void DoCancelEmergencyEscape()
@@ -2520,13 +2676,11 @@ namespace FocusGuardApp
 
         private void DoDisablePartner()
         {
-            var ans = MessageBox.Show(this,
-                "Switch protection back to Master Password mode?\n\n" +
-                "Your partner will receive a final notice.",
-                "Switch to Master Password",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning);
-            if (ans != DialogResult.Yes) return;
+            if (!ShowAreYouSureDialog("Switch Protection Back to Master Password?",
+                "Disabling Accountability Partner protection weakens uninstall & settings security.\r\nYour partner will receive a final alert.", Red))
+            {
+                return;
+            }
             _selectedPartnerTab = "password";
             _partnerTabInitialized = true;
             RunApiAction("Switching to Master Password mode...", delegate { return _api.DisablePartner(); },
@@ -2535,6 +2689,11 @@ namespace FocusGuardApp
 
         private void DoUninstall()
         {
+            if (!ShowAreYouSureDialog("Uninstall FocusGuard?",
+                "This completely removes FocusGuardService, website blocks, YouTube study filter, and browser shield policies.\r\nTake 10 seconds to make sure you really want to uninstall.", Red))
+            {
+                return;
+            }
             string secret = ShowApprovalDialog("Uninstall FocusGuard?",
                 "This removes FocusGuardService, policies, hosts blocks, and shortcuts. Enter Master Password or Recovery Code:",
                 "Confirm Uninstall", Red, "uninstall", true);
@@ -2846,11 +3005,14 @@ namespace FocusGuardApp
                     ? "Shield policies & ACLs active." + extNote
                     : "Shield Lock not activated yet.";
 
-                bool canSelfUpdate = GetBool(_status, "selfUpdateAvailable");
-                _btnSelfUpdate.Enabled = canSelfUpdate;
-                _lblUpdateInfo.Text = canSelfUpdate
-                    ? "Ready — updates FocusGuard silently in ~10s with no CMD window, no UAC prompt, and no Partner OTP."
-                    : "Run Update-FocusGuard.cmd once to link the source folder, then future updates work with 1 click right here.";
+                bool hasLocalSrc = GetBool(_status, "localSourceAvailable");
+                _btnSelfUpdate.Enabled = true;
+                if (string.IsNullOrEmpty(_latestUpdateUrl))
+                {
+                    _lblUpdateInfo.Text = hasLocalSrc
+                        ? "Always ready — updates silently in-app from local folder or GitHub Releases (no CMD, no UAC, no OTP)."
+                        : "Always ready — updates silently in-app directly from GitHub Releases (no CMD, no UAC, no OTP).";
+                }
 
                 // 3-Mode Protection state (Master Password / Telegram Bot / Email OTP)
                 var partner = GetDict(_status, "partner");

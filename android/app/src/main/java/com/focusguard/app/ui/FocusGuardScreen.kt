@@ -73,7 +73,10 @@ import com.focusguard.app.core.PairStatusResult
 import com.focusguard.app.core.RelayClient
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.SecurityManager
+import com.focusguard.app.core.UpdateChecker
+import com.focusguard.app.core.UpdateInfo
 import com.focusguard.app.data.ConfigRepository
+import java.io.File
 import com.focusguard.app.model.ActiveMode
 import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.model.ProtectionMode
@@ -100,6 +103,13 @@ import java.time.ZoneId
 
 private val DAY_LABELS = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
+private data class PendingConfirm(
+    val title: String,
+    val message: String,
+    val confirmText: String = "Yes, I'm Sure — Continue",
+    val onConfirmed: () -> Unit
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FocusGuardRoot(
@@ -107,15 +117,37 @@ fun FocusGuardRoot(
     openUnlockRequested: Boolean,
     onConsumeUnlockRequest: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val config by repo.config.collectAsState()
     val unlocked by repo.unlocked.collectAsState()
     var bannerMsg by remember { mutableStateOf("") }
     var bannerIsError by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
+    var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
 
+    fun requestConfirmedAction(title: String, message: String, confirmText: String = "Yes, I'm Sure — Continue", onConfirmed: () -> Unit) {
+        pendingConfirm = PendingConfirm(title, message, confirmText, onConfirmed)
+    }
+
+    fun requestUnlockWithPause() {
+        requestConfirmedAction(
+            title = "Unlock FocusGuard Settings?",
+            message = "Unlocking lets you delete schedules, remove blocked apps/sites, or change protection mode.\nAdding new rules or updating FocusGuard never requires unlocking."
+        ) {
+            showUnlockDialog = true
+        }
+    }
+
     LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { UpdateChecker.checkLatestRelease() }.getOrNull()
+        }?.let { updateInfo = it }
         while (true) {
             delay(15_000)
             tick++
@@ -125,8 +157,8 @@ fun FocusGuardRoot(
 
     LaunchedEffect(openUnlockRequested) {
         if (openUnlockRequested) {
-            showUnlockDialog = true
-            bannerMsg = "Uninstall / Settings protection triggered. Unlock first to modify shield."
+            requestUnlockWithPause()
+            bannerMsg = "Uninstall / Settings protection triggered. Confirm & unlock first to modify shield."
             bannerIsError = true
             onConsumeUnlockRequest()
         }
@@ -135,6 +167,60 @@ fun FocusGuardRoot(
     fun showStatus(msg: String, isError: Boolean = false) {
         bannerMsg = msg
         bannerIsError = isError
+    }
+
+    fun runCheckForUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        showStatus("Checking GitHub Releases for updates...", false)
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { UpdateChecker.checkLatestRelease() }
+            }
+            updateBusy = false
+            res.onSuccess { info ->
+                updateInfo = info
+                if (info.updateAvailable) {
+                    showStatus("Update available: ${info.latestVersion} (current v${info.currentVersion})!", false)
+                } else {
+                    showStatus("FocusGuard is up to date (v${info.currentVersion}).", false)
+                }
+            }.onFailure {
+                showStatus("Update check failed: ${it.message}", true)
+            }
+        }
+    }
+
+    fun runInAppApkUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        updateProgress = 0
+        showStatus("Downloading FocusGuard update APK in-app...", false)
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val info = updateInfo?.takeIf { it.downloadUrl.isNotBlank() }
+                        ?: UpdateChecker.checkLatestRelease().also { updateInfo = it }
+                    val url = info.downloadUrl
+                    if (url.isBlank()) throw IllegalStateException("No APK asset found on latest GitHub Release.")
+                    val dest = File(File(context.cacheDir, "updates"), "focusguard-update.apk")
+                    UpdateChecker.downloadApk(url, dest) { pct -> updateProgress = pct }
+                }
+            }
+            updateBusy = false
+            res.onSuccess { apkFile ->
+                val opened = runCatching { PermissionHelper.installApk(context, apkFile) }
+                    .onFailure { showStatus("Could not launch installer: ${it.message}", true) }
+                    .getOrDefault(false)
+                if (opened) {
+                    showStatus("Installer opened! Tap Install to update FocusGuard in-place.", false)
+                } else {
+                    showStatus("Allow 'Install unknown apps' for FocusGuard, then tap Install Update again.", true)
+                }
+            }.onFailure {
+                showStatus("Update download failed: ${it.message}", true)
+            }
+        }
     }
 
     if (!config.setupCompleted) {
@@ -174,7 +260,7 @@ fun FocusGuardRoot(
                         }
                     } else {
                         Button(
-                            onClick = { showUnlockDialog = true },
+                            onClick = { requestUnlockWithPause() },
                             colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
@@ -234,13 +320,50 @@ fun FocusGuardRoot(
             }
 
             when (selectedTab) {
-                0 -> OverviewTab(config, unlocked, tick, repo, ::showStatus)
+                0 -> OverviewTab(
+                    config = config,
+                    unlocked = unlocked,
+                    tick = tick,
+                    repo = repo,
+                    updateInfo = updateInfo,
+                    updateBusy = updateBusy,
+                    updateProgress = updateProgress,
+                    onInstallUpdate = ::runInAppApkUpdate,
+                    onConfirmAction = ::requestConfirmedAction,
+                    onNotify = ::showStatus
+                )
                 1 -> LockoutsTab(config, unlocked, repo, ::showStatus)
                 2 -> SchedulesTab(config, unlocked, repo, ::showStatus)
                 3 -> BlockingTab(config, unlocked, repo, ::showStatus)
-                4 -> ShieldTab(config, unlocked, repo, ::showStatus) { showUnlockDialog = true }
+                4 -> ShieldTab(
+                    config = config,
+                    unlocked = unlocked,
+                    repo = repo,
+                    updateInfo = updateInfo,
+                    updateBusy = updateBusy,
+                    updateProgress = updateProgress,
+                    onCheckUpdate = ::runCheckForUpdate,
+                    onInstallUpdate = ::runInAppApkUpdate,
+                    onConfirmAction = ::requestConfirmedAction,
+                    onNotify = ::showStatus,
+                    onRequireUnlock = ::requestUnlockWithPause
+                )
             }
         }
+    }
+
+    pendingConfirm?.let { pending ->
+        AreYouSureDialog(
+            title = pending.title,
+            message = pending.message,
+            confirmText = pending.confirmText,
+            onCancel = { pendingConfirm = null },
+            onConfirm = {
+                val action = pending.onConfirmed
+                pendingConfirm = null
+                action()
+            }
+        )
     }
 
     if (showUnlockDialog) {
@@ -406,10 +529,33 @@ private fun OverviewTab(
     unlocked: Boolean,
     tick: Int,
     repo: ConfigRepository,
+    updateInfo: UpdateInfo?,
+    updateBusy: Boolean,
+    updateProgress: Int,
+    onInstallUpdate: () -> Unit,
+    onConfirmAction: (String, String, String, () -> Unit) -> Unit,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val status = remember(config, tick) { SchedulerEngine.evaluateActiveState(config) }
+
+    if (updateInfo?.updateAvailable == true) {
+        SectionCard("Update Available: ${updateInfo.latestVersion}") {
+            Text(
+                "A newer FocusGuard Android version is ready on GitHub (current v${updateInfo.currentVersion}). Updates work in-app with no OTP.",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
+            Button(
+                enabled = !updateBusy,
+                onClick = onInstallUpdate,
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (updateBusy) "Downloading (${updateProgress}%)..." else "Download & Install Update In-App")
+            }
+        }
+    }
 
     SectionCard("Focus Shield Status") {
         Text(
@@ -424,9 +570,15 @@ private fun OverviewTab(
             if (unlocked && (config.quickLockUntilMs > System.currentTimeMillis() || config.usageLockUntilMs > System.currentTimeMillis())) {
                 OutlinedButton(
                     onClick = {
-                        runCatching { repo.cancelActiveLockouts() }
-                            .onSuccess { onNotify("Active lockout cancelled.", false) }
-                            .onFailure { onNotify(it.message ?: "Error", true) }
+                        onConfirmAction(
+                            "End Active Lockout Early?",
+                            "You are about to end your active lockout before its scheduled finish time.\nTake 10 seconds to reconsider.",
+                            "Yes, End Lockout"
+                        ) {
+                            runCatching { repo.cancelActiveLockouts() }
+                                .onSuccess { onNotify("Active lockout cancelled.", false) }
+                                .onFailure { onNotify(it.message ?: "Error", true) }
+                        }
                     },
                     border = BorderStroke(1.dp, FgDanger)
                 ) {
@@ -1081,10 +1233,42 @@ private fun ShieldTab(
     config: FocusConfig,
     unlocked: Boolean,
     repo: ConfigRepository,
+    updateInfo: UpdateInfo?,
+    updateBusy: Boolean,
+    updateProgress: Int,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onConfirmAction: (String, String, String, () -> Unit) -> Unit,
     onNotify: (String, Boolean) -> Unit,
     onRequireUnlock: () -> Unit
 ) {
     val context = LocalContext.current
+
+    SectionCard("In-App Software Update (v${UpdateChecker.CURRENT_APP_VERSION})") {
+        val infoTxt = when {
+            updateInfo?.updateAvailable == true -> "New version ${updateInfo.latestVersion} available on GitHub! Updates in-app with no OTP."
+            updateInfo != null -> "Up to date (v${updateInfo.currentVersion}). You can check or reinstall anytime without OTP."
+            else -> "Always available in-app directly from GitHub Releases — no unlock or Partner OTP required."
+        }
+        Text(infoTxt, color = FgMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                enabled = !updateBusy,
+                onClick = onCheckUpdate,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Check Updates", color = FgTeal, fontSize = 12.sp)
+            }
+            Button(
+                enabled = !updateBusy,
+                onClick = onInstallUpdate,
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (updateBusy) "Downloading ${updateProgress}%" else "Update Now", fontSize = 12.sp)
+            }
+        }
+    }
 
     SectionCard("Uninstall & Settings Protection Mode") {
         val activeTxt = when (config.partner.mode) {
@@ -1102,7 +1286,7 @@ private fun ShieldTab(
                 Text("Unlock to Change Protection Mode")
             }
         } else {
-            PartnerSetupWidget(config = config, unlocked = unlocked, repo = repo, onNotify = onNotify)
+            PartnerSetupWidget(config = config, unlocked = unlocked, repo = repo, onConfirmAction = onConfirmAction, onNotify = onNotify)
         }
     }
 
@@ -1129,8 +1313,14 @@ private fun ShieldTab(
                             onNotify("Unlock FocusGuard first before disabling Uninstall Protection.", true)
                             onRequireUnlock()
                         } else {
-                            PermissionHelper.deactivateDeviceAdmin(context)
-                            onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
+                            onConfirmAction(
+                                "Deactivate Uninstall Protection?",
+                                "Disabling Device Admin allows FocusGuard to be uninstalled from this phone.\nTake 10 seconds to make sure.",
+                                "Yes, Deactivate Shield"
+                            ) {
+                                PermissionHelper.deactivateDeviceAdmin(context)
+                                onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
+                            }
                         }
                     },
                     border = BorderStroke(1.dp, FgDanger)
@@ -1157,8 +1347,14 @@ private fun ShieldTab(
             } else {
                 OutlinedButton(
                     onClick = {
-                        repo.startEmergencyEscape()
-                        onNotify("72-hour Emergency Escape started (partner alerted).", false)
+                        onConfirmAction(
+                            "Start 72-Hour Emergency Escape?",
+                            "Your Accountability Partner will be alerted immediately.\nTake 10 seconds to confirm.",
+                            "Yes, Start 72h Escape"
+                        ) {
+                            repo.startEmergencyEscape()
+                            onNotify("72-hour Emergency Escape started (partner alerted).", false)
+                        }
                     },
                     border = BorderStroke(1.dp, FgAmber)
                 ) {
@@ -1174,6 +1370,7 @@ private fun PartnerSetupWidget(
     config: FocusConfig,
     unlocked: Boolean,
     repo: ConfigRepository,
+    onConfirmAction: ((String, String, String, () -> Unit) -> Unit)? = null,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -1206,9 +1403,20 @@ private fun PartnerSetupWidget(
             if (config.partner.isPartnerActive()) {
                 Button(
                     onClick = {
-                        runCatching { repo.switchToMasterPassword() }
-                            .onSuccess { onNotify("Switched protection to Master Password.", false) }
-                            .onFailure { onNotify(it.message ?: "Error", true) }
+                        val doSwitch = {
+                            runCatching { repo.switchToMasterPassword() }
+                                .onSuccess { onNotify("Switched protection to Master Password.", false) }
+                                .onFailure { onNotify(it.message ?: "Error", true) }
+                        }
+                        if (onConfirmAction != null) {
+                            onConfirmAction(
+                                "Switch Back to Master Password?",
+                                "Disabling Accountability Partner protection weakens uninstall protection. Your partner will be notified.",
+                                "Yes, Switch Mode"
+                            ) { doSwitch() }
+                        } else {
+                            doSwitch()
+                        }
                     },
                     enabled = unlocked && !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText)
@@ -1399,6 +1607,70 @@ private fun OtpVerifyRow(
             Text("Verify")
         }
     }
+}
+
+@Composable
+private fun AreYouSureDialog(
+    title: String,
+    message: String,
+    confirmText: String = "Yes, I'm Sure — Continue",
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    var secondsLeft by remember { mutableIntStateOf(10) }
+
+    LaunchedEffect(Unit) {
+        while (secondsLeft > 0) {
+            delay(1000L)
+            secondsLeft--
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = FgSurface,
+        title = {
+            Column {
+                Text(
+                    "FOCUS DEFENSE SHIELD — ARE YOU SURE?",
+                    color = FgDanger,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(title, color = FgText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(message, color = FgMuted, fontSize = 13.sp)
+                Text(
+                    if (secondsLeft > 0) "Pause ${secondsLeft}s to make sure you really want to continue."
+                    else "Countdown finished. Continue, or stay focused.",
+                    color = if (secondsLeft > 0) FgAmber else FgTeal,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = secondsLeft == 0,
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText)
+            ) {
+                Text(if (secondsLeft > 0) "Wait ${secondsLeft}s..." else confirmText)
+            }
+        },
+        dismissButton = {
+            Button(
+                onClick = onCancel,
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+            ) {
+                Text("Stay Focused", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 @Composable

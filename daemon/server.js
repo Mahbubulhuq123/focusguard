@@ -14,7 +14,7 @@ const {
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, ClockGuard } = require('./scheduler');
-const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
+const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
 const { UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
 const {
@@ -233,6 +233,7 @@ function createServer({
     checkTelegramPair: checkRelayTelegramPair,
     send: sendViaRelay
   },
+  checkUpdateFn = checkGithubUpdate,
   nowFn = () => Date.now()
 } = {}) {
   const clockGuard = new ClockGuard({ nowFn });
@@ -353,7 +354,8 @@ function createServer({
       setupCompleted: Boolean(cfg.setupCompleted),
       relayConfigured: Boolean(getEffectiveRelayUrl()),
       extensionsUnlockUntil: Number(cfg.extensionsUnlockUntil || 0),
-      selfUpdateAvailable: Boolean(resolveTrustedSourceDir(dataDir)),
+      selfUpdateAvailable: true,
+      localSourceAvailable: Boolean(resolveTrustedSourceDir(dataDir)),
       quickFocusUntil: Number(cfg.quickFocusUntil || 0),
       usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
       usageLockoutName: String(cfg.usageLockoutName || ''),
@@ -822,11 +824,23 @@ function createServer({
         return sendJson(res, 200, { ok: true });
       }
 
+      if (req.method === 'GET' && pathname === '/api/maintenance/check-update') {
+        const info = await checkUpdateFn(APP_VERSION);
+        return sendJson(res, 200, {
+          ok: true,
+          ...info,
+          localSourceAvailable: Boolean(resolveTrustedSourceDir(dataDir))
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/maintenance/self-update') {
         if (!verifyHeartbeatToken(req)) {
           return sendJson(res, 401, { error: 'Valid local FocusGuard token required for self-update' });
         }
-        const result = performSelfUpdate(dataDir, { dryRun });
+        const body = await readJsonBody(req);
+        const mode = String(body.mode || 'auto').trim();
+        const downloadUrl = String(body.downloadUrl || '').trim();
+        const result = performSelfUpdate(dataDir, { dryRun, mode, downloadUrl });
         return sendJson(res, 200, { ok: true, ...result });
       }
 

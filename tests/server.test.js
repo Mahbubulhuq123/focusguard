@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createDefaultConfig, hashSecret, generateRecoveryCode, saveConfig } = require('../daemon/config');
 const { createServer } = require('../daemon/server');
+const { compareSemver, isAllowedReleaseDownloadUrl, checkGithubUpdate } = require('../daemon/enforcer');
 
 test('daemon API enforces Master Password auth, heartbeat token, and safe public status', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-srv-test-'));
@@ -369,7 +370,7 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
     assert.equal(tokUpd.status, 200);
     assert.equal((await tokUpd.json()).method, 'local_token');
 
-    // In-app self-update requires local token & trusted source-path.txt, never Partner OTP
+    // In-app self-update requires local token, never Partner OTP, and ALWAYS works (GitHub Release fallback even without source-path.txt)
     const unauthSelfUpd = await fetch(`${base}/api/maintenance/self-update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -377,17 +378,29 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
     });
     assert.equal(unauthSelfUpd.status, 401);
 
-    const missingSrcUpd = await fetch(`${base}/api/maintenance/self-update`, {
+    const ghFallbackUpd = await fetch(`${base}/api/maintenance/self-update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
       body: JSON.stringify({})
     });
-    assert.equal(missingSrcUpd.status, 400);
+    assert.equal(ghFallbackUpd.status, 200);
+    const ghFallbackBody = await ghFallbackUpd.json();
+    assert.equal(ghFallbackBody.ok, true);
+    assert.equal(ghFallbackBody.sourceType, 'github');
+
+    // Untrusted non-GitHub download URLs must be rejected
+    const evilUrlUpd = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({ mode: 'github', downloadUrl: 'https://evil.example.com/fake.zip' })
+    });
+    assert.equal(evilUrlUpd.status, 400);
 
     const repoRoot = path.resolve(__dirname, '..');
     fs.writeFileSync(path.join(tmpDir, 'source-path.txt'), repoRoot, 'utf8');
     const stWithSrc = await (await fetch(`${base}/api/status`)).json();
     assert.equal(stWithSrc.selfUpdateAvailable, true);
+    assert.equal(stWithSrc.localSourceAvailable, true);
 
     const okSelfUpd = await fetch(`${base}/api/maintenance/self-update`, {
       method: 'POST',
@@ -398,6 +411,7 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
     const selfUpdBody = await okSelfUpd.json();
     assert.equal(selfUpdBody.ok, true);
     assert.equal(selfUpdBody.started, true);
+    assert.equal(selfUpdBody.sourceType, 'local');
 
     // Deleting items via PUT /api/config still requires unlock (Partner OTP)
     const unauthDel = await fetch(`${base}/api/config`, {
@@ -830,4 +844,37 @@ test('daemon zero-setup managed Email & Telegram relay requires unlocking with a
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('GitHub update helpers validate release URLs, compare semver, and fall back cleanly on API 403', async () => {
+  assert.equal(compareSemver('v1.2.0', '1.1.0'), 1);
+  assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
+  assert.equal(compareSemver('1.0.9', '1.1.0'), -1);
+
+  assert.equal(
+    isAllowedReleaseDownloadUrl('https://github.com/Mahbubulhuq123/focusguard/releases/download/v1.1.0/FocusGuard-Windows-v1.1.0.zip'),
+    true
+  );
+  assert.equal(
+    isAllowedReleaseDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset-2e65be/abc'),
+    true
+  );
+  assert.equal(isAllowedReleaseDownloadUrl('http://github.com/Mahbubulhuq123/focusguard/releases/download/v1.1.0/a.zip'), false);
+  assert.equal(isAllowedReleaseDownloadUrl('https://evil.example.com/FocusGuard.zip'), false);
+
+  // Rate-limited API (403) falls back cleanly to HEAD /releases/latest Location redirect
+  const res = await checkGithubUpdate('1.0.0', {
+    requestFn: async (url, method) => {
+      if (method === 'GET') return { status: 403, headers: {}, body: '{"message":"rate limit"}' };
+      return {
+        status: 302,
+        headers: { location: 'https://github.com/Mahbubulhuq123/focusguard/releases/tag/v1.2.0' },
+        body: ''
+      };
+    }
+  });
+  assert.equal(res.updateAvailable, true);
+  assert.equal(res.latestVersion, 'v1.2.0');
+  assert.equal(res.checkedFrom, 'github_redirect');
+  assert.match(res.downloadUrl, /FocusGuard-Windows-v1\.2\.0\.zip$/);
 });

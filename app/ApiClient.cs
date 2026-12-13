@@ -245,7 +245,12 @@ namespace FocusGuardApp
             return Request("POST", "/api/partner/emergency-cancel", new Dictionary<string, object>(), false);
         }
 
-        public Dictionary<string, object> TriggerSelfUpdate()
+        public Dictionary<string, object> CheckForUpdate()
+        {
+            return Request("GET", "/api/maintenance/check-update", null, false);
+        }
+
+        public Dictionary<string, object> TriggerSelfUpdate(string mode, string downloadUrl)
         {
             string localToken = ReadLocalHeartbeatToken();
             if (string.IsNullOrEmpty(localToken))
@@ -254,7 +259,13 @@ namespace FocusGuardApp
             }
             var headers = new Dictionary<string, string>();
             headers["X-FocusGuard-Token"] = localToken;
-            return Request("POST", "/api/maintenance/self-update", new Dictionary<string, object>(), false, headers);
+            var body = new Dictionary<string, object>();
+            body["mode"] = string.IsNullOrEmpty(mode) ? "auto" : mode;
+            if (!string.IsNullOrEmpty(downloadUrl))
+            {
+                body["downloadUrl"] = downloadUrl;
+            }
+            return Request("POST", "/api/maintenance/self-update", body, false, headers);
         }
 
         private string ReadLocalHeartbeatToken()
