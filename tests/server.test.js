@@ -168,7 +168,8 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
   const heartbeatToken = crypto.randomBytes(16).toString('hex');
   const recoveryCode = generateRecoveryCode();
   const fakeBotToken = '123456789:AAH_testPartnerBotToken_987654321';
-  let now = 1_700_000_000_000;
+  // Local 2026-11-10 10:00 AM — outside 21:00-23:30 Night Study and day 13-19 ranges in every timezone
+  let now = new Date(2026, 10, 10, 10, 0, 0).getTime();
   const sentMessages = [];
 
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
@@ -917,7 +918,7 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.2.1';
+  let fakeLatest = 'v1.2.2';
   let fakeHasAsset = true;
   const app = createServer({
     dataDir: tmpDir,

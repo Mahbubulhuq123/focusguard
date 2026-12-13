@@ -5,7 +5,7 @@ Free, open-source, zero-dependency Windows 10/11 study & work blocker inspired b
 ## Quick Download & Install (Windows)
 
 1. Make sure **Node.js 18+ LTS** is installed ([nodejs.org](https://nodejs.org/)).
-2. Download `FocusGuard-Windows-v1.2.1.zip` from the GitHub **Releases** page and extract it.
+2. Download `FocusGuard-Windows-v1.2.2.zip` from the GitHub **Releases** page and extract it.
 3. Double-click **`Install-FocusGuard.cmd`** (approves UAC Administrator elevation) — installs in 1 click with **Uninstall Protection OFF by default** and prints a backup 24-character Emergency Recovery Code.
 4. In **Brave** (`brave://extensions`), **Edge** (`edge://extensions`), and **Chrome** (`chrome://extensions`), turn on **Developer mode** → click **Load unpacked** → select `C:\ProgramData\FocusGuard\extension`.
 5. Open the **FocusGuard** desktop app (from Desktop, Start Menu, or System Tray), confirm green **Online** heartbeat badges, and optionally turn ON **Uninstall Protection** in **Shield & System**.
@@ -44,7 +44,7 @@ Uninstall Protection starts **OFF by default** on both Windows and Android so fr
 
 FocusGuard also includes a native **Kotlin + Jetpack Compose** Android app (Android 8.0+ / `minSdk 26`) sharing the exact same **Zero-Setup Cloudflare OTP Relay**:
 
-- **Install Universal APK (All Architectures):** Download `FocusGuard-Android-v1.2.1-universal.apk` from the GitHub **Releases** page and sideload it on your Android phone (enable *Install unknown apps* if prompted). One single universal APK supports **all 4 Android CPU architectures** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) on Android 8.0+.
+- **Install Universal APK (All Architectures):** Download `FocusGuard-Android-v1.2.2-universal.apk` from the GitHub **Releases** page and sideload it on your Android phone (enable *Install unknown apps* if prompted). One single universal APK supports **all 4 Android CPU architectures** (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) on Android 8.0+.
 - **Android 13 / 14 / 15 ("Restricted setting" fix):** When enabling Accessibility for a sideloaded APK, Android may show *"Restricted setting"*. Open **Settings → Apps → FocusGuard → `⋮` (top-right menu) → Allow restricted settings**, then return and turn on **FocusGuard Blocker Shield** in Accessibility.
 - **Battery Optimization Tip:** On Xiaomi, Samsung, Realme, or Oppo phones, set FocusGuard's battery setting to **Unrestricted** so background schedules and usage lockouts stay active.
 - **Features:**
