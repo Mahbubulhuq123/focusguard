@@ -1932,8 +1932,11 @@ namespace FocusGuardApp
                         }
                         else
                         {
-                            _lblUpdateInfo.Text = string.Format("You are up to date (v{0}). You can still click \"Update FocusGuard Now\" anytime to reinstall/refresh.", curVer);
-                            ShowBanner(string.Format("FocusGuard is up to date (v{0}).", curVer), false);
+                            _lblUpdateInfo.Text = string.Format("You are up to date! FocusGuard v{0} is already the latest version.", curVer);
+                            ShowBanner(string.Format("You are up to date (v{0}).", curVer), false);
+                            MessageBox.Show(this,
+                                string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
+                                "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         }
                     });
                 }
@@ -1955,13 +1958,44 @@ namespace FocusGuardApp
 
         private void DoSelfUpdate(string mode, string downloadUrl)
         {
-            ShowBanner("Starting silent in-app update (no CMD / no OTP)... App will reopen automatically.", false);
+            ShowBanner("Checking for FocusGuard updates...", false);
             if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = false;
+            if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = false;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    _api.TriggerSelfUpdate(mode, downloadUrl);
+                    var chk = _api.CheckForUpdate();
+                    bool hasUpd = GetBool(chk, "updateAvailable");
+                    string curVer = GetStr(chk, "currentVersion", "");
+                    string latestVer = GetStr(chk, "latestVersion", curVer);
+                    string recMode = GetStr(chk, "recommendedMode", "auto");
+                    string dlUrl = GetStr(chk, "downloadUrl", "");
+
+                    if (!hasUpd)
+                    {
+                        SafeUi(delegate
+                        {
+                            if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = true;
+                            if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
+                            _latestUpdateUrl = "";
+                            _lblUpdateInfo.Text = string.Format("You are up to date! FocusGuard v{0} is already the latest version.", curVer);
+                            ShowBanner(string.Format("You are up to date (v{0}).", curVer), false);
+                            MessageBox.Show(this,
+                                string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
+                                "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        });
+                        return;
+                    }
+
+                    SafeUi(delegate
+                    {
+                        ShowBanner(string.Format("Updating FocusGuard to {0} (no CMD / no OTP)... App will reopen automatically.", latestVer), false);
+                    });
+
+                    string effectiveMode = (recMode == "github" || recMode == "local") ? recMode : mode;
+                    string effectiveUrl = !string.IsNullOrEmpty(dlUrl) ? dlUrl : downloadUrl;
+                    _api.TriggerSelfUpdate(effectiveMode, effectiveUrl);
                     SafeUi(delegate
                     {
                         try
@@ -1998,6 +2032,7 @@ namespace FocusGuardApp
                     SafeUi(delegate
                     {
                         if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = true;
+                        if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
                         ShowBanner(ex.Message, true);
                     });
                 }

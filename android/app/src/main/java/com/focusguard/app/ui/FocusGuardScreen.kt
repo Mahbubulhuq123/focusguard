@@ -125,6 +125,7 @@ fun FocusGuardRoot(
     var bannerIsError by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
+    var upToDateMessage by remember { mutableStateOf("") }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
@@ -183,7 +184,8 @@ fun FocusGuardRoot(
                 if (info.updateAvailable) {
                     showStatus("Update available: ${info.latestVersion} (current v${info.currentVersion})!", false)
                 } else {
-                    showStatus("FocusGuard is up to date (v${info.currentVersion}).", false)
+                    showStatus("You are up to date (v${info.currentVersion}).", false)
+                    upToDateMessage = "FocusGuard v${info.currentVersion} is already the latest version."
                 }
             }.onFailure {
                 showStatus("Update check failed: ${it.message}", true)
@@ -195,13 +197,28 @@ fun FocusGuardRoot(
         if (updateBusy) return
         updateBusy = true
         updateProgress = 0
-        showStatus("Downloading FocusGuard update APK in-app...", false)
+        showStatus("Checking for FocusGuard updates...", false)
         scope.launch {
+            val checkRes = withContext(Dispatchers.IO) {
+                runCatching { UpdateChecker.checkLatestRelease() }
+            }
+            val latestInfo = checkRes.getOrElse { err ->
+                updateBusy = false
+                showStatus("Update check failed: ${err.message}", true)
+                return@launch
+            }
+            updateInfo = latestInfo
+            if (!latestInfo.updateAvailable) {
+                updateBusy = false
+                showStatus("You are up to date (v${latestInfo.currentVersion}).", false)
+                upToDateMessage = "FocusGuard v${latestInfo.currentVersion} is already the latest version."
+                return@launch
+            }
+
+            showStatus("Downloading FocusGuard ${latestInfo.latestVersion} APK in-app...", false)
             val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    val info = updateInfo?.takeIf { it.downloadUrl.isNotBlank() }
-                        ?: UpdateChecker.checkLatestRelease().also { updateInfo = it }
-                    val url = info.downloadUrl
+                    val url = latestInfo.downloadUrl
                     if (url.isBlank()) throw IllegalStateException("No APK asset found on latest GitHub Release.")
                     val dest = File(File(context.cacheDir, "updates"), "focusguard-update.apk")
                     UpdateChecker.downloadApk(url, dest) { pct -> updateProgress = pct }
@@ -215,7 +232,7 @@ fun FocusGuardRoot(
                 if (opened) {
                     showStatus("Installer opened! Tap Install to update FocusGuard in-place.", false)
                 } else {
-                    showStatus("Allow 'Install unknown apps' for FocusGuard, then tap Install Update again.", true)
+                    showStatus("Allow 'Install unknown apps' for FocusGuard, then tap Update Now again.", true)
                 }
             }.onFailure {
                 showStatus("Update download failed: ${it.message}", true)
@@ -362,6 +379,23 @@ fun FocusGuardRoot(
                 val action = pending.onConfirmed
                 pendingConfirm = null
                 action()
+            }
+        )
+    }
+
+    if (upToDateMessage.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { upToDateMessage = "" },
+            containerColor = FgSurface,
+            title = { Text("You Are Up to Date", color = FgTeal, fontWeight = FontWeight.Bold) },
+            text = { Text(upToDateMessage, color = FgText, fontSize = 14.sp) },
+            confirmButton = {
+                Button(
+                    onClick = { upToDateMessage = "" },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("OK", fontWeight = FontWeight.SemiBold)
+                }
             }
         )
     }

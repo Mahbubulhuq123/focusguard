@@ -878,3 +878,47 @@ test('GitHub update helpers validate release URLs, compare semver, and fall back
   assert.equal(res.checkedFrom, 'github_redirect');
   assert.match(res.downloadUrl, /FocusGuard-Windows-v1\.2\.0\.zip$/);
 });
+
+test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub release cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-chkupd-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken
+  }), secretKey);
+
+  let fakeLatest = 'v1.1.1';
+  const app = createServer({
+    dataDir: tmpDir,
+    port: 0,
+    dryRun: true,
+    checkUpdateFn: async (cur) => ({
+      currentVersion: cur,
+      latestVersion: fakeLatest,
+      updateAvailable: compareSemver(fakeLatest, cur) > 0,
+      downloadUrl: `https://github.com/Mahbubulhuq123/focusguard/releases/download/${fakeLatest}/FocusGuard-Windows-${fakeLatest}.zip`,
+      releasePageUrl: 'https://github.com/Mahbubulhuq123/focusguard/releases/latest'
+    })
+  });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const upToDate = await (await fetch(`${base}/api/maintenance/check-update`)).json();
+    assert.equal(upToDate.ok, true);
+    assert.equal(upToDate.updateAvailable, false);
+    assert.equal(upToDate.recommendedMode, 'none');
+
+    fakeLatest = 'v1.3.0';
+    const hasNew = await (await fetch(`${base}/api/maintenance/check-update`)).json();
+    assert.equal(hasNew.ok, true);
+    assert.equal(hasNew.updateAvailable, true);
+    assert.equal(hasNew.recommendedMode, 'github');
+    assert.equal(hasNew.latestVersion, 'v1.3.0');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

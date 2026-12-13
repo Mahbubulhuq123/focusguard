@@ -198,6 +198,17 @@ function resolveTrustedSourceDir(dataDir) {
   }
 }
 
+function getLocalSourceVersion(dataDir) {
+  const dir = resolveTrustedSourceDir(dataDir);
+  if (!dir) return '';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return String((pkg && pkg.version) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 function compareSemver(a, b) {
   const pa = String(a || '').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const pb = String(b || '').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -591,6 +602,7 @@ module.exports = {
   isAllowedReleaseDownloadUrl,
   checkGithubUpdate,
   resolveTrustedSourceDir,
+  getLocalSourceVersion,
   performSelfUpdate,
   prepareUpdate,
   performUninstall,

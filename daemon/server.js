@@ -14,7 +14,7 @@ const {
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, ClockGuard } = require('./scheduler');
-const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
+const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
 const { UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
 const {
@@ -825,11 +825,41 @@ function createServer({
       }
 
       if (req.method === 'GET' && pathname === '/api/maintenance/check-update') {
-        const info = await checkUpdateFn(APP_VERSION);
+        let gh = {
+          currentVersion: APP_VERSION,
+          latestVersion: '',
+          updateAvailable: false,
+          downloadUrl: '',
+          releasePageUrl: 'https://github.com/Mahbubulhuq123/focusguard/releases/latest',
+          checkedFrom: 'github'
+        };
+        let ghErr = '';
+        try {
+          gh = await checkUpdateFn(APP_VERSION);
+        } catch (err) {
+          ghErr = err && err.message ? err.message : 'GitHub check failed';
+        }
+        const localSourceVersion = getLocalSourceVersion(dataDir);
+        const localUpdateAvailable = Boolean(localSourceVersion) && compareSemver(localSourceVersion, APP_VERSION) > 0;
+        const ghUpdateAvailable = Boolean(gh && gh.updateAvailable);
+        if (!ghUpdateAvailable && !localUpdateAvailable && ghErr) {
+          return sendJson(res, 502, { error: `Could not check GitHub Releases: ${ghErr}` });
+        }
+        const updateAvailable = ghUpdateAvailable || localUpdateAvailable;
+        const recommendedMode = ghUpdateAvailable ? 'github' : (localUpdateAvailable ? 'local' : 'none');
+        const latestVersion = ghUpdateAvailable
+          ? String(gh.latestVersion || '')
+          : (localUpdateAvailable ? `v${localSourceVersion}` : String((gh && gh.latestVersion) || `v${APP_VERSION}`));
         return sendJson(res, 200, {
           ok: true,
-          ...info,
-          localSourceAvailable: Boolean(resolveTrustedSourceDir(dataDir))
+          currentVersion: APP_VERSION,
+          latestVersion,
+          updateAvailable,
+          recommendedMode,
+          downloadUrl: ghUpdateAvailable ? String(gh.downloadUrl || '') : '',
+          releasePageUrl: String((gh && gh.releasePageUrl) || 'https://github.com/Mahbubulhuq123/focusguard/releases/latest'),
+          localSourceAvailable: Boolean(localSourceVersion),
+          localSourceVersion
         });
       }
 
