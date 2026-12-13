@@ -1,0 +1,246 @@
+'use strict';
+
+const https = require('node:https');
+
+const BACKWARD_TOLERANCE_MS = 90_000;
+const NETWORK_DRIFT_TOLERANCE_MS = 180_000;
+
+function parseMinutes(hhmm) {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+}
+
+function isTimeInWindow(nowMinutes, startStr, endStr) {
+  const start = parseMinutes(startStr);
+  const end = parseMinutes(endStr);
+  if (start < end) {
+    return nowMinutes >= start && nowMinutes < end;
+  }
+  // Overnight window (e.g., 22:00 -> 02:00)
+  return nowMinutes >= start || nowMinutes < end;
+}
+
+function computeScheduleEndMs(nowDate, startStr, endStr) {
+  const start = parseMinutes(startStr);
+  const end = parseMinutes(endStr);
+  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const target = new Date(nowDate.getTime());
+  const endH = Math.floor(end / 60);
+  const endM = end % 60;
+  target.setHours(endH, endM, 0, 0);
+  if (start > end && nowMin >= start) {
+    target.setDate(target.getDate() + 1);
+  }
+  return target.getTime();
+}
+
+function toLocalDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function matchesDateRule(rule, date) {
+  if (!rule || !date) return false;
+  const mode = rule.type || rule.activeMode || 'always';
+  if (mode === 'always') return true;
+
+  if (mode === 'weekly') {
+    return Array.isArray(rule.days) && rule.days.includes(date.getDay());
+  }
+
+  if (mode === 'date_range') {
+    const startDate = String(rule.startDate || '').trim();
+    const endDate = String(rule.endDate || startDate).trim();
+    if (!startDate || !endDate) return false;
+    if (rule.repeatMonthly) {
+      const sDay = Number(startDate.slice(8, 10));
+      const eDay = Number(endDate.slice(8, 10));
+      if (!Number.isInteger(sDay) || !Number.isInteger(eDay)) return false;
+      const dom = date.getDate();
+      return sDay <= eDay ? (dom >= sDay && dom <= eDay) : (dom >= sDay || dom <= eDay);
+    }
+    const todayKey = toLocalDateKey(date);
+    return todayKey >= startDate && todayKey <= endDate;
+  }
+
+  return false;
+}
+
+function isScheduleActiveAt(schedule, nowDate) {
+  if (!schedule || !schedule.enabled) return false;
+  const start = parseMinutes(schedule.start);
+  const end = parseMinutes(schedule.end);
+  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const normalized = {
+    type: schedule.type === 'date_range' ? 'date_range' : 'weekly',
+    days: schedule.days,
+    startDate: schedule.startDate,
+    endDate: schedule.endDate,
+    repeatMonthly: Boolean(schedule.repeatMonthly)
+  };
+
+  if (start < end) {
+    return matchesDateRule(normalized, nowDate) && nowMin >= start && nowMin < end;
+  }
+  // Overnight window: started today >= start OR started yesterday and < end.
+  const yest = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1);
+  return (matchesDateRule(normalized, nowDate) && nowMin >= start) ||
+    (matchesDateRule(normalized, yest) && nowMin < end);
+}
+
+function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
+  const { clockTampered = false, configTampered = false } = flags;
+
+  if (configTampered) {
+    return {
+      active: true,
+      reason: 'config_tampered',
+      activeScheduleName: 'Config Integrity Lock',
+      endsAt: 0,
+      remainingMs: 0
+    };
+  }
+
+  if (clockTampered) {
+    return {
+      active: true,
+      reason: 'clock_tampered',
+      activeScheduleName: 'Clock Tamper Lock',
+      endsAt: 0,
+      remainingMs: 0
+    };
+  }
+
+  let active = false;
+  let reason = 'idle';
+  let activeScheduleName = '';
+  let endsAt = 0;
+
+  if (config && Number(config.quickFocusUntil) > nowMs) {
+    active = true;
+    reason = 'quick_focus';
+    activeScheduleName = 'Regular Lockout';
+    endsAt = Number(config.quickFocusUntil);
+  }
+
+  if (config && Number(config.usageLockoutUntil) > nowMs) {
+    const uEnd = Number(config.usageLockoutUntil);
+    if (!active || uEnd > endsAt) {
+      active = true;
+      reason = reason === 'quick_focus' ? 'quick_focus_and_usage' : 'usage_lockout';
+      activeScheduleName = config.usageLockoutName || 'Usage-Based Lockout';
+      endsAt = Math.max(endsAt, uEnd);
+    }
+  }
+
+  const nowDate = new Date(nowMs);
+  for (const s of (config?.schedules || [])) {
+    if (isScheduleActiveAt(s, nowDate)) {
+      const schedEnd = computeScheduleEndMs(nowDate, s.start, s.end);
+      if (!active || schedEnd > endsAt) {
+        active = true;
+        reason = reason === 'quick_focus' ? 'quick_focus_and_schedule' : 'schedule';
+        activeScheduleName = s.name;
+        endsAt = Math.max(endsAt, schedEnd);
+      }
+    }
+  }
+
+  return {
+    active,
+    reason,
+    activeScheduleName,
+    endsAt,
+    remainingMs: active && endsAt > nowMs ? endsAt - nowMs : 0
+  };
+}
+
+class ClockGuard {
+  constructor({ nowFn = () => Date.now(), monoFn = () => process.hrtime.bigint() } = {}) {
+    this.nowFn = nowFn;
+    this.monoFn = monoFn;
+    this.tampered = false;
+    this.tamperReason = '';
+    this.lastNetCheckMs = 0;
+    this.resetAnchor();
+  }
+
+  resetAnchor() {
+    this.anchorWallMs = this.nowFn();
+    this.anchorMonoNs = this.monoFn();
+  }
+
+  clearTamper() {
+    this.tampered = false;
+    this.tamperReason = '';
+    this.resetAnchor();
+  }
+
+  checkMonotonic() {
+    const wallNow = this.nowFn();
+    const monoElapsedMs = Number(this.monoFn() - this.anchorMonoNs) / 1e6;
+    const wallElapsedMs = wallNow - this.anchorWallMs;
+    const delta = wallElapsedMs - monoElapsedMs;
+
+    // Sleep advances wall clock forward, never backward; rollback is always tamper.
+    if (delta < -BACKWARD_TOLERANCE_MS) {
+      this.tampered = true;
+      this.tamperReason = `System clock rolled back by ${Math.round(-delta / 1000)}s`;
+    } else if (delta > BACKWARD_TOLERANCE_MS) {
+      // Re-anchor after system sleep/resume; network check catches forward tampering.
+      this.resetAnchor();
+    }
+    return this.tampered;
+  }
+
+  evaluateNetworkTime(networkEpochMs) {
+    if (!Number.isFinite(networkEpochMs)) return this.tampered;
+    const drift = Math.abs(this.nowFn() - networkEpochMs);
+    if (drift > NETWORK_DRIFT_TOLERANCE_MS) {
+      this.tampered = true;
+      this.tamperReason = `System clock differs from network time by ${Math.round(drift / 1000)}s`;
+    }
+    return this.tampered;
+  }
+
+  pollNetworkTime() {
+    const now = this.nowFn();
+    if (now - this.lastNetCheckMs < 300_000) return Promise.resolve(this.tampered);
+    this.lastNetCheckMs = now;
+
+    return new Promise((resolve) => {
+      const req = https.request(
+        { method: 'HEAD', host: 'www.google.com', path: '/generate_204', timeout: 4000 },
+        (res) => {
+          res.resume();
+          const dateHeader = res.headers.date;
+          if (dateHeader) {
+            const parsed = Date.parse(dateHeader);
+            if (Number.isFinite(parsed)) this.evaluateNetworkTime(parsed);
+          }
+          resolve(this.tampered);
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(this.tampered);
+      });
+      req.on('error', () => resolve(this.tampered));
+      req.end();
+    });
+  }
+}
+
+module.exports = {
+  BACKWARD_TOLERANCE_MS,
+  NETWORK_DRIFT_TOLERANCE_MS,
+  parseMinutes,
+  toLocalDateKey,
+  matchesDateRule,
+  isTimeInWindow,
+  isScheduleActiveAt,
+  evaluateScheduleState,
+  ClockGuard
+};

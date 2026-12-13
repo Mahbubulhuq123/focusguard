@@ -1,0 +1,833 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createDefaultConfig, hashSecret, generateRecoveryCode, saveConfig } = require('../daemon/config');
+const { createServer } = require('../daemon/server');
+
+test('daemon API enforces Master Password auth, heartbeat token, and safe public status', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-srv-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  const recoveryCode = generateRecoveryCode();
+
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  const cfg = createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(recoveryCode),
+    heartbeatToken
+  });
+  saveConfig(tmpDir, cfg, secretKey);
+
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  try {
+    // 1. /api/status is readable and NEVER leaks secrets or hashes
+    const stRes = await fetch(`${base}/api/status`);
+    assert.equal(stRes.status, 200);
+    const st = await stRes.json();
+    assert.equal(st.passwordHash, undefined);
+    assert.equal(st.recoveryHash, undefined);
+    assert.equal(st.heartbeatToken, undefined);
+    assert.equal(typeof st.version, 'string');
+    assert.equal(st.active, false);
+
+    // 2. /api/heartbeat requires valid X-FocusGuard-Token
+    const badHb = await fetch(`${base}/api/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': 'wrong' },
+      body: JSON.stringify({ browser: 'brave' })
+    });
+    assert.equal(badHb.status, 401);
+
+    const goodHb = await fetch(`${base}/api/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({ browser: 'brave' })
+    });
+    assert.equal(goodHb.status, 200);
+    const hbData = await goodHb.json();
+    assert.equal(hbData.heartbeats.brave.online, true);
+
+    // 2b. /api/youtube/subscriptions enforces heartbeat token & persists scan
+    const badSubs = await fetch(`${base}/api/youtube/subscriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': 'wrong' },
+      body: JSON.stringify({ channels: [] })
+    });
+    assert.equal(badSubs.status, 401);
+
+    const okSubs = await fetch(`${base}/api/youtube/subscriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({
+        browser: 'brave',
+        channels: [
+          { id: 'UCYO_jab_esuFRV4b17AJtAw', handle: '@3blue1brown', name: '3Blue1Brown', description: 'Math' }
+        ]
+      })
+    });
+    assert.equal(okSubs.status, 200);
+    assert.equal((await okSubs.json()).count, 1);
+
+    const readSubs = await (await fetch(`${base}/api/youtube/subscriptions`)).json();
+    assert.equal(readSubs.count, 1);
+    assert.equal(readSubs.channels[0].handle, '@3blue1brown');
+
+    // 3. /api/focus/start works without password (tightening focus is always allowed)
+    const startRes = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes: 25 })
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal((await startRes.json()).active, true);
+
+    // 4. PUT /api/config rejects unauthenticated callers
+    const unauthPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedDomains: ['reddit.com'] })
+    });
+    assert.equal(unauthPut.status, 401);
+
+    // 5. Login with Master Password unlocks config editing & stopping focus
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    assert.ok(token.length >= 32);
+
+    const authPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        blockedDomains: ['reddit.com', 'instagram.com'],
+        youtube: { allowEducationCategory: true, hideNonWhitelistedInSearch: true }
+      })
+    });
+    assert.equal(authPut.status, 200);
+    const updated = await authPut.json();
+    assert.deepEqual(updated.blockedDomains, ['reddit.com', 'instagram.com']);
+    assert.equal(updated.youtube.hideNonWhitelistedInSearch, true);
+
+    // 6. Prepare-update enforces Master Password
+    const badUpd = await fetch(`${base}/api/maintenance/prepare-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong' })
+    });
+    assert.equal(badUpd.status, 401);
+
+    const okUpd = await fetch(`${base}/api/maintenance/prepare-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(okUpd.status, 200);
+    assert.equal((await okUpd.json()).prepared, true);
+
+    // 7. Uninstall rejects wrong password, succeeds in dryRun with Recovery Code
+    const badUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'nope' })
+    });
+    assert.equal(badUninst.status, 401);
+
+    const okUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: recoveryCode })
+    });
+    assert.equal(okUninst.status, 200);
+    assert.equal((await okUninst.json()).method, 'recovery');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('daemon Accountability Partner enforces Telegram OTP, protects bot token, alerts, and supports 72h emergency escape', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-partner-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  const recoveryCode = generateRecoveryCode();
+  const fakeBotToken = '123456789:AAH_testPartnerBotToken_987654321';
+  let now = 1_700_000_000_000;
+  const sentMessages = [];
+
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  const cfg = createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(recoveryCode),
+    heartbeatToken
+  });
+  saveConfig(tmpDir, cfg, secretKey);
+
+  const app = createServer({
+    dataDir: tmpDir,
+    port: 0,
+    dryRun: true,
+    nowFn: () => now,
+    telegramSender: async (botToken, chatId, text) => {
+      sentMessages.push({ botToken, chatId, text });
+      return { message_id: sentMessages.length };
+    },
+    telegramDetector: async () => ({ chatId: '123456789', name: 'Best Friend', username: '@bestfriend' })
+  });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  try {
+    // 1. Login with Master Password while partner is not configured yet
+    const initLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(initLogin.status, 200);
+    const { token: sessionToken } = await initLogin.json();
+
+    // 2. Auto-detect partner chat
+    const detRes = await fetch(`${base}/api/partner/detect-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ botToken: fakeBotToken })
+    });
+    assert.equal(detRes.status, 200);
+    const detected = await detRes.json();
+    assert.equal(detected.chatId, '123456789');
+
+    // 3. Start setup -> sends 6-digit verification code via Telegram
+    const startRes = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ botToken: fakeBotToken, chatId: detected.chatId, partnerName: 'Best Friend' })
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(sentMessages.length, 1);
+    const setupCode = sentMessages[0].text.match(/\b(\d{6})\b/)[1];
+
+    // 4. Confirm setup -> stores bot token ONLY in partner.key, never in config.json or /api/status
+    const confRes = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ code: setupCode })
+    });
+    assert.equal(confRes.status, 200);
+    const stAfter = await confRes.json();
+    assert.equal(stAfter.partner.enabled, true);
+    assert.equal(stAfter.partner.partnerName, 'Best Friend');
+    assert.equal(stAfter.partner.chatIdMasked, '****6789');
+    assert.equal(stAfter.partner.botToken, undefined);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), fakeBotToken);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'config.json'), 'utf8').includes(fakeBotToken), false);
+
+    // 5. Master Password is now REJECTED for login and uninstall
+    for (const endpoint of ['/api/auth/login', '/api/uninstall']) {
+      const r = await fetch(`${base}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'MasterPass!2026' })
+      });
+      assert.equal(r.status, 401, `${endpoint} must reject Master Password when Partner Lock is active`);
+    }
+
+    // 5b. Adding schedules (weekly + date_range), usage lockouts, blocked sites, YouTube channels, and running software updates work WITHOUT Partner OTP
+    const addSched = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Night Study', start: '21:00', end: '23:30', days: [1, 2, 3, 4, 5] })
+    });
+    assert.equal(addSched.status, 200);
+    assert.ok((await addSched.json()).schedules.some((s) => s.name === 'Night Study'));
+
+    const addDateSched = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Dec Exams',
+        type: 'date_range',
+        startDate: '2026-12-13',
+        endDate: '2026-12-19',
+        start: '10:00',
+        end: '13:00',
+        days: []
+      })
+    });
+    assert.equal(addDateSched.status, 200);
+    const dateSchedData = await addDateSched.json();
+    assert.ok(dateSchedData.schedules.some((s) => s.name === 'Dec Exams' && s.type === 'date_range' && s.startDate === '2026-12-13' && s.endDate === '2026-12-19'));
+
+    const addUsageRule = await fetch(`${base}/api/usage-lockouts/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Social Cap',
+        scope: 'distracting_sites',
+        limitMinutes: 1,
+        windowMinutes: 60,
+        lockoutMinutes: 30,
+        activeMode: 'always'
+      })
+    });
+    assert.equal(addUsageRule.status, 200);
+    assert.ok((await addUsageRule.json()).usageLockouts.some((r) => r.name === 'Social Cap'));
+
+    const addMonthlyUsageRule = await fetch(`${base}/api/usage-lockouts/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Exam Monthdays Cap',
+        scope: 'all_browsers',
+        limitMinutes: 45,
+        windowMinutes: 120,
+        lockoutMinutes: 60,
+        activeMode: 'date_range',
+        startDate: '2026-12-13',
+        endDate: '2026-12-19',
+        repeatMonthly: true
+      })
+    });
+    assert.equal(addMonthlyUsageRule.status, 200);
+    assert.ok((await addMonthlyUsageRule.json()).usageLockouts.some((r) => r.name === 'Exam Monthdays Cap' && r.activeMode === 'date_range' && r.repeatMonthly === true));
+
+    // Simulate distracting-site heartbeats accumulating 60s -> triggers Usage-Based Lockout automatically
+    for (let step = 0; step < 3; step++) {
+      now += 25_000;
+      const hb = await fetch(`${base}/api/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+        body: JSON.stringify({ browser: 'brave', activeDomain: 'www.facebook.com', browserFocused: true })
+      });
+      assert.equal(hb.status, 200);
+    }
+    const afterUsageSt = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(afterUsageSt.active, true);
+    assert.match(afterUsageSt.activeScheduleName, /Usage Lockout: Social Cap/);
+
+    // Regular Lockout supports custom duration (>8h) and untilMs without OTP
+    const regUntilRes = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ untilMs: now + 10 * 60 * 60_000 })
+    });
+    assert.equal(regUntilRes.status, 200);
+    assert.ok((await regUntilRes.json()).quickFocusUntil >= now + 10 * 60 * 60_000 - 1000);
+
+    const addDom = await fetch(`${base}/api/domains/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain: 'twitch.tv' })
+    });
+    assert.equal(addDom.status, 200);
+    assert.ok((await addDom.json()).blockedDomains.includes('twitch.tv'));
+
+    const addWhite = await fetch(`${base}/api/youtube/whitelist/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'UCYO_jab_esuFRV4b17AJtAw', handle: '@3blue1brown', name: '3Blue1Brown' })
+    });
+    assert.equal(addWhite.status, 200);
+    const whiteData = await addWhite.json();
+    assert.ok(whiteData.youtube.whitelistedChannels.some((c) => c.handle === '@3blue1brown'));
+
+    const addBlock = await fetch(`${base}/api/youtube/blocklist/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ handle: '@distractingchannel', name: 'Distracting' })
+    });
+    assert.equal(addBlock.status, 200);
+    assert.ok((await addBlock.json()).youtube.blockedChannels.some((c) => c.handle === '@distractingchannel'));
+
+    // Software update works via local heartbeat token without Partner OTP, but still rejects unauthenticated callers
+    const unauthUpd = await fetch(`${base}/api/maintenance/prepare-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(unauthUpd.status, 401);
+
+    const tokUpd = await fetch(`${base}/api/maintenance/prepare-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(tokUpd.status, 200);
+    assert.equal((await tokUpd.json()).method, 'local_token');
+
+    // In-app self-update requires local token & trusted source-path.txt, never Partner OTP
+    const unauthSelfUpd = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(unauthSelfUpd.status, 401);
+
+    const missingSrcUpd = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(missingSrcUpd.status, 400);
+
+    const repoRoot = path.resolve(__dirname, '..');
+    fs.writeFileSync(path.join(tmpDir, 'source-path.txt'), repoRoot, 'utf8');
+    const stWithSrc = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(stWithSrc.selfUpdateAvailable, true);
+
+    const okSelfUpd = await fetch(`${base}/api/maintenance/self-update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(okSelfUpd.status, 200);
+    const selfUpdBody = await okSelfUpd.json();
+    assert.equal(selfUpdBody.ok, true);
+    assert.equal(selfUpdBody.started, true);
+
+    // Deleting items via PUT /api/config still requires unlock (Partner OTP)
+    const unauthDel = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedDomains: [] })
+    });
+    assert.equal(unauthDel.status, 401);
+
+    // 6. Request Partner OTP for unlock -> works once, cannot be replayed
+    const otpReq = await fetch(`${base}/api/partner/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'unlock' })
+    });
+    assert.equal(otpReq.status, 200);
+    const unlockCode = sentMessages[sentMessages.length - 1].text.match(/Code:\s*(\d{6})/)[1];
+
+    const otpLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: unlockCode })
+    });
+    assert.equal(otpLogin.status, 200);
+    const otpLoginBody = await otpLogin.json();
+    assert.equal(otpLoginBody.method, 'partner_otp');
+
+    // Replay of consumed OTP must fail
+    const replay = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: unlockCode })
+    });
+    assert.equal(replay.status, 401);
+
+    // 7. Request Partner OTP for uninstall -> succeeds and sends uninstall alert
+    const unOtpReq = await fetch(`${base}/api/partner/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'uninstall' })
+    });
+    assert.equal(unOtpReq.status, 200);
+    const unCode = sentMessages[sentMessages.length - 1].text.match(/Code:\s*(\d{6})/)[1];
+
+    const unRes = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: unCode })
+    });
+    assert.equal(unRes.status, 200);
+    assert.equal((await unRes.json()).method, 'partner_otp');
+    assert.ok(sentMessages.some((m) => m.text.includes('uninstall was authorized')));
+
+    // 8. 72-hour Emergency Escape alerts partner immediately and allows Master Password after 72h
+    const emStart = await fetch(`${base}/api/partner/emergency-start`, { method: 'POST' });
+    assert.equal(emStart.status, 200);
+    const emSt = await emStart.json();
+    assert.equal(emSt.partner.emergencyReady, false);
+    assert.ok(sentMessages.some((m) => m.text.includes('72-hour Emergency Escape')));
+
+    // Advance 72 hours + 1 second
+    now += 72 * 60 * 60_000 + 1000;
+    const emLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(emLogin.status, 200);
+    const emBody = await emLogin.json();
+    assert.equal(emBody.method, 'emergency_password');
+
+    // 9. Disable Partner Lock removes partner.key and restores Master Password mode
+    const disRes = await fetch(`${base}/api/partner/disable`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${emBody.token}` }
+    });
+    assert.equal(disRes.status, 200);
+    const disSt = await disRes.json();
+    assert.equal(disSt.partner.enabled, false);
+    assert.equal(disSt.partner.provider, 'password');
+    assert.equal(fs.existsSync(path.join(tmpDir, 'partner.key')), false);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('daemon supports Email OTP (Resend, Brevo, SMTP), protects API key, and switches cleanly between all 3 modes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-email-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  const recoveryCode = generateRecoveryCode();
+  const fakeResendKey = 're_testFocusGuardKey_1234567890';
+  const fakeBrevoKey = 'xkeysib-1234567890abcdef1234567890';
+  const fakeTgToken = '987654321:AAH_testSwitchTelegramToken_12345';
+  let now = 1_700_000_000_000;
+  const emailSent = [];
+  const tgSent = [];
+
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  const cfg = createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(recoveryCode),
+    heartbeatToken
+  });
+  saveConfig(tmpDir, cfg, secretKey);
+
+  const app = createServer({
+    dataDir: tmpDir,
+    port: 0,
+    dryRun: true,
+    nowFn: () => now,
+    emailSender: async (mail) => {
+      emailSent.push(mail);
+      return { ok: true };
+    },
+    telegramSender: async (botToken, chatId, text) => {
+      tgSent.push({ botToken, chatId, text });
+      return { ok: true };
+    }
+  });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  try {
+    // Default mode is Master Password
+    const initSt = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(initSt.partner.enabled, false);
+    assert.equal(initSt.partner.provider, 'password');
+
+    const login1 = await (await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    })).json();
+
+    // Activate Email OTP via Resend API (blank senderEmail -> onboarding@resend.dev, no App Password)
+    const emStart = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login1.token}` },
+      body: JSON.stringify({
+        provider: 'email',
+        emailService: 'resend',
+        email: 'Partner@Gmail.com',
+        senderEmail: '',
+        apiKey: fakeResendKey,
+        partnerName: 'Brother'
+      })
+    });
+    assert.equal(emStart.status, 200);
+    assert.equal(emailSent.length, 1);
+    assert.equal(emailSent[0].emailService, 'resend');
+    assert.equal(emailSent[0].toEmail, 'partner@gmail.com');
+    assert.equal(emailSent[0].senderEmail, '');
+    assert.equal(emailSent[0].appPassword, fakeResendKey);
+    const emailSetupCode = emailSent[0].text.match(/\b(\d{6})\b/)[1];
+
+    const emConf = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login1.token}` },
+      body: JSON.stringify({ code: emailSetupCode })
+    });
+    assert.equal(emConf.status, 200);
+    const emSt = await emConf.json();
+    assert.equal(emSt.partner.enabled, true);
+    assert.equal(emSt.partner.provider, 'email');
+    assert.equal(emSt.partner.emailService, 'resend');
+    assert.equal(emSt.partner.providerLabel, 'Email');
+    assert.equal(emSt.partner.chatIdMasked, 'pa***@gmail.com');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), fakeResendKey);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'config.json'), 'utf8').includes(fakeResendKey), false);
+
+    // Master Password rejected while Email OTP mode active
+    const pwUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(pwUninst.status, 401);
+    assert.match((await pwUninst.json()).error, /Email/i);
+
+    // Request OTP over Resend Email -> unlocks settings & verifies uninstall
+    const otpReq = await fetch(`${base}/api/partner/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'unlock' })
+    });
+    assert.equal(otpReq.status, 200);
+    const otpReqData = await otpReq.json();
+    assert.equal(otpReqData.provider, 'email');
+    assert.equal(emailSent[emailSent.length - 1].emailService, 'resend');
+    const emailUnlockCode = emailSent[emailSent.length - 1].text.match(/Code:\s*(\d{6})/)[1];
+
+    const emailLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: emailUnlockCode })
+    });
+    assert.equal(emailLogin.status, 200);
+    const { token: emailSession } = await emailLogin.json();
+
+    const unOtpReq = await fetch(`${base}/api/partner/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'uninstall' })
+    });
+    assert.equal(unOtpReq.status, 200);
+    const emailUnCode = emailSent[emailSent.length - 1].text.match(/Code:\s*(\d{6})/)[1];
+    const emailUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: emailUnCode })
+    });
+    assert.equal(emailUninst.status, 200);
+    assert.equal((await emailUninst.json()).method, 'partner_otp');
+
+    // Switch Email service to Brevo API
+    now += 31_000;
+    const brevoStart = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${emailSession}` },
+      body: JSON.stringify({
+        provider: 'email',
+        emailService: 'brevo',
+        email: 'friend@example.com',
+        senderEmail: 'alerts@mydomain.com',
+        apiKey: fakeBrevoKey,
+        partnerName: 'Friend'
+      })
+    });
+    assert.equal(brevoStart.status, 200);
+    assert.equal(emailSent[emailSent.length - 1].emailService, 'brevo');
+    const brevoCode = emailSent[emailSent.length - 1].text.match(/\b(\d{6})\b/)[1];
+    const brevoConf = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${emailSession}` },
+      body: JSON.stringify({ code: brevoCode })
+    });
+    assert.equal(brevoConf.status, 200);
+    const brevoSt = await brevoConf.json();
+    assert.equal(brevoSt.partner.emailService, 'brevo');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), fakeBrevoKey);
+
+    // Switch directly from Email -> Telegram without disabling first
+    now += 31_000;
+    const tgStart = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${emailSession}` },
+      body: JSON.stringify({ provider: 'telegram', botToken: fakeTgToken, chatId: '555666777', partnerName: 'Friend' })
+    });
+    assert.equal(tgStart.status, 200);
+    const tgCode = tgSent[0].text.match(/\b(\d{6})\b/)[1];
+    const tgConf = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${emailSession}` },
+      body: JSON.stringify({ code: tgCode })
+    });
+    assert.equal(tgConf.status, 200);
+    const tgSt = await tgConf.json();
+    assert.equal(tgSt.partner.provider, 'telegram');
+    assert.equal(tgSt.partner.providerLabel, 'Telegram');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), fakeTgToken);
+
+    // Switch back to Master Password
+    const disRes = await fetch(`${base}/api/partner/disable`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${emailSession}` }
+    });
+    assert.equal(disRes.status, 200);
+    const disSt = await disRes.json();
+    assert.equal(disSt.partner.enabled, false);
+    assert.equal(disSt.partner.provider, 'password');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('daemon zero-setup managed Email & Telegram relay requires unlocking with active mode to change protection', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-managed-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  const recoveryCode = generateRecoveryCode();
+  let now = 1_700_000_000_000;
+  const relaySent = [];
+
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  const cfg = createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(recoveryCode),
+    heartbeatToken
+  });
+  saveConfig(tmpDir, cfg, secretKey);
+
+  const app = createServer({
+    dataDir: tmpDir,
+    port: 0,
+    dryRun: true,
+    nowFn: () => now,
+    relayUrl: 'https://relay.focusguard.test',
+    relayClient: {
+      startTelegramPair: async () => ({
+        ok: true,
+        pairCode: 'FGPAIR1234',
+        botUsername: 'FocusGuardOTPBot',
+        inviteUrl: 'https://t.me/FocusGuardOTPBot?start=FGPAIR1234'
+      }),
+      checkTelegramPair: async () => ({
+        ok: true,
+        paired: true,
+        chatId: '44556677',
+        name: 'Telegram Partner',
+        chatIdMasked: '****6677',
+        partnerToken: 'dGc6NDQ1NTY2Nzc.abcdef1234567890abcdef'
+      }),
+      send: async (payload) => {
+        relaySent.push(payload);
+        return { ok: true };
+      }
+    }
+  });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  try {
+    const st0 = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(st0.relayConfigured, true);
+    assert.equal(st0.setupCompleted, false);
+
+    // 1. Unlock with initial Master Password and activate Zero-Setup Email (ONLY email address, no API key!)
+    const loginPw = await (await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    })).json();
+
+    const emStart = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPw.token}` },
+      body: JSON.stringify({ managed: true, provider: 'email', email: 'partner@gmail.com', partnerName: 'Fahim' })
+    });
+    assert.equal(emStart.status, 200);
+    assert.equal(relaySent.length, 1);
+    assert.equal(relaySent[0].provider, 'email');
+    const emSetupCode = relaySent[0].code;
+
+    const emConf = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginPw.token}` },
+      body: JSON.stringify({ code: emSetupCode })
+    });
+    assert.equal(emConf.status, 200);
+    const emSt = await emConf.json();
+    assert.equal(emSt.setupCompleted, true);
+    assert.equal(emSt.partner.managed, true);
+    assert.equal(emSt.partner.provider, 'email');
+    assert.equal(emSt.partner.chatIdMasked, 'pa***@gmail.com');
+
+    // Logout so we must unlock with active Email OTP to switch protection mode!
+    await fetch(`${base}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${loginPw.token}` }
+    });
+
+    // Attempting to change protection without unlocking -> 401; attempting login with Master Password -> 401
+    const blockedSwitch = await fetch(`${base}/api/partner/disable`, { method: 'POST' });
+    assert.equal(blockedSwitch.status, 401);
+    const blockedPwLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    });
+    assert.equal(blockedPwLogin.status, 401);
+
+    // 2. Unlock via active Email OTP, then switch to Zero-Setup Telegram via 1-click pairing
+    const otpReq = await fetch(`${base}/api/partner/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: 'unlock' })
+    });
+    assert.equal(otpReq.status, 200);
+    const emailOtpCode = relaySent[relaySent.length - 1].code;
+
+    const loginEm = await (await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: emailOtpCode })
+    })).json();
+    assert.equal(loginEm.method, 'partner_otp');
+
+    const pairStart = await (await fetch(`${base}/api/partner/relay/telegram-start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${loginEm.token}` }
+    })).json();
+    assert.equal(pairStart.pairCode, 'FGPAIR1234');
+
+    const pairStatus = await (await fetch(`${base}/api/partner/relay/telegram-status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginEm.token}` },
+      body: JSON.stringify({ code: pairStart.pairCode })
+    })).json();
+    assert.equal(pairStatus.paired, true);
+
+    now += 31_000;
+    const tgStart = await fetch(`${base}/api/partner/setup-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginEm.token}` },
+      body: JSON.stringify({
+        managed: true,
+        provider: 'telegram',
+        chatId: pairStatus.chatId,
+        partnerToken: pairStatus.partnerToken,
+        partnerName: pairStatus.name
+      })
+    });
+    assert.equal(tgStart.status, 200);
+    const tgSetupCode = relaySent[relaySent.length - 1].code;
+
+    const tgConf = await fetch(`${base}/api/partner/setup-confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginEm.token}` },
+      body: JSON.stringify({ code: tgSetupCode })
+    });
+    assert.equal(tgConf.status, 200);
+    const tgSt = await tgConf.json();
+    assert.equal(tgSt.partner.managed, true);
+    assert.equal(tgSt.partner.provider, 'telegram');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), pairStatus.partnerToken);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,273 @@
+/* FocusGuard YouTube Educational-Only Mode — Flat Design, high contrast, zero clutter */
+
+html.fg-active ytd-reel-shelf-renderer,
+html.fg-active ytd-rich-shelf-renderer[is-shorts],
+html.fg-active grid-shelf-view-model,
+html.fg-active ytd-mini-guide-entry-renderer a[title="Shorts"],
+html.fg-active ytd-guide-entry-renderer a[title="Shorts"],
+html.fg-active yt-tab-shape[tab-title="Shorts"],
+html.fg-active #secondary,
+html.fg-active #related,
+html.fg-active .ytp-ce-element,
+html.fg-active .ytp-endscreen-content,
+html.fg-active .ytp-autonav-toggle-button-container,
+html.fg-active ytd-merch-shelf-renderer {
+  display: none !important;
+}
+
+html.fg-active.fg-hide-comments #comments,
+html.fg-active.fg-hide-comments ytd-comments {
+  display: none !important;
+}
+
+html.fg-active.fg-video-gate video,
+html.fg-active.fg-video-gate #movie_player,
+html.fg-active.fg-video-gate ytd-player {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+html.fg-active.fg-hub-mode ytd-app,
+html.fg-active.fg-hub-mode ytm-app {
+  visibility: hidden !important;
+}
+
+/* Fail-closed filtering for Home & Subscriptions feeds: non-whitelisted cards never flash */
+html.fg-active.fg-feed-filter ytd-rich-item-renderer:not(.fg-allowed),
+html.fg-active.fg-feed-filter ytd-grid-video-renderer:not(.fg-allowed),
+html.fg-active.fg-feed-filter ytd-rich-section-renderer,
+html.fg-active.fg-feed-filter ytd-ad-slot-renderer,
+html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
+  display: none !important;
+}
+
+.fg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #0d9488;
+  color: #ffffff;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+.fg-search-hidden {
+  display: none !important;
+}
+
+#fg-overlay-root {
+  --fg-bg: #f0fdfa;
+  --fg-card: #ffffff;
+  --fg-fg: #134e4a;
+  --fg-muted: #475569;
+  --fg-border: #99f6e4;
+  --fg-primary: #0d9488;
+  --fg-primary-hover: #0f766e;
+  --fg-primary-fg: #ffffff;
+  --fg-accent: #ea580c;
+  --fg-danger: #dc2626;
+  color-scheme: light dark;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 24px 28px;
+  background: var(--fg-bg);
+  color: var(--fg-fg);
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  overflow-y: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  #fg-overlay-root {
+    --fg-bg: #0b1120;
+    --fg-card: #111827;
+    --fg-fg: #f1f5f9;
+    --fg-muted: #94a3b8;
+    --fg-border: #1e293b;
+    --fg-primary: #14b8a6;
+    --fg-primary-hover: #0d9488;
+    --fg-primary-fg: #042f2e;
+    --fg-accent: #f97316;
+    --fg-danger: #ef4444;
+  }
+}
+
+.fg-panel {
+  width: 100%;
+  max-width: 680px;
+  background: var(--fg-card);
+  border: 1px solid var(--fg-border);
+  border-radius: 12px;
+  padding: 28px;
+  box-sizing: border-box;
+}
+
+.fg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.fg-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--fg-primary);
+}
+
+.fg-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--fg-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.fg-title {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--fg-fg);
+}
+
+.fg-subtitle {
+  margin: 0 0 20px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+
+.fg-search-form {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.fg-search-input {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-bg);
+  color: var(--fg-fg);
+  font-size: 15px;
+}
+
+.fg-search-input:focus-visible,
+.fg-btn:focus-visible,
+.fg-channel-chip:focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: 2px;
+}
+
+.fg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--fg-primary);
+  color: var(--fg-primary-fg);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.fg-btn:hover {
+  background: var(--fg-primary-hover);
+}
+
+.fg-btn-secondary {
+  background: transparent;
+  color: var(--fg-fg);
+  border-color: var(--fg-border);
+}
+
+.fg-btn-secondary:hover {
+  border-color: var(--fg-primary);
+  background: transparent;
+}
+
+.fg-section-label {
+  margin: 20px 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fg-muted);
+}
+
+.fg-channel-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.fg-channel-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-bg);
+  color: var(--fg-fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 150ms ease;
+}
+
+.fg-channel-chip:hover {
+  border-color: var(--fg-primary);
+}
+
+.fg-meta-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-bg);
+  font-size: 13px;
+  color: var(--fg-muted);
+  margin-bottom: 18px;
+  line-height: 1.5;
+}
+
+.fg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fg-btn,
+  .fg-channel-chip {
+    transition: none;
+  }
+}

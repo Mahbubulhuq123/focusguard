@@ -1,0 +1,175 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { evaluateScheduleState, ClockGuard } = require('../daemon/scheduler');
+
+test('regular daytime schedule activates inside window and stays idle outside', () => {
+  const cfg = {
+    quickFocusUntil: 0,
+    schedules: [
+      { id: 's1', name: 'Study', days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', enabled: true }
+    ]
+  };
+  // Monday 10:30 local time (2026-12-07 is Monday)
+  const monMorning = new Date(2026, 11, 7, 10, 30, 0).getTime();
+  const s1 = evaluateScheduleState(cfg, monMorning);
+  assert.equal(s1.active, true);
+  assert.equal(s1.activeScheduleName, 'Study');
+  assert.ok(s1.remainingMs > 0);
+
+  // Monday 18:00 local time
+  const monEvening = new Date(2026, 11, 7, 18, 0, 0).getTime();
+  assert.equal(evaluateScheduleState(cfg, monEvening).active, false);
+
+  // Sunday 10:30 local time (not in days)
+  const sunMorning = new Date(2026, 11, 6, 10, 30, 0).getTime();
+  assert.equal(evaluateScheduleState(cfg, sunMorning).active, false);
+});
+
+test('overnight schedule spans midnight cleanly into the next day', () => {
+  const cfg = {
+    quickFocusUntil: 0,
+    schedules: [
+      { id: 'night', name: 'Night Study', days: [1], start: '22:00', end: '02:00', enabled: true }
+    ]
+  };
+  // Monday 23:15 -> active
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 7, 23, 15, 0).getTime()).active, true);
+  // Tuesday 01:30 -> still active from Monday's overnight schedule
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 8, 1, 30, 0).getTime()).active, true);
+  // Tuesday 02:05 -> ended
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 8, 2, 5, 0).getTime()).active, false);
+  // Monday 01:00 -> NOT active (Sunday was not enabled)
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 7, 1, 0, 0).getTime()).active, false);
+});
+
+test('quick focus activates immediately and tamper flags force fail-closed lock', () => {
+  const now = Date.now();
+  const cfg = { quickFocusUntil: now + 600_000, schedules: [] };
+  const s = evaluateScheduleState(cfg, now);
+  assert.equal(s.active, true);
+  assert.equal(s.reason, 'quick_focus');
+
+  const tampered = evaluateScheduleState({ quickFocusUntil: 0, schedules: [] }, now, { clockTampered: true });
+  assert.equal(tampered.active, true);
+  assert.equal(tampered.reason, 'clock_tampered');
+
+  const cfgTampered = evaluateScheduleState({ quickFocusUntil: 0, schedules: [] }, now, { configTampered: true });
+  assert.equal(cfgTampered.active, true);
+  assert.equal(cfgTampered.reason, 'config_tampered');
+});
+
+test('ClockGuard detects backward clock rollback and large network time drift', () => {
+  let wall = 1_800_000_000_000;
+  let mono = 10_000_000_000n; // 10s
+  const guard = new ClockGuard({ nowFn: () => wall, monoFn: () => mono });
+
+  // Advance normally by 30s
+  wall += 30_000;
+  mono += 30_000_000_000n;
+  assert.equal(guard.checkMonotonic(), false);
+
+  // Roll clock backward by 5 minutes
+  wall -= 300_000;
+  mono += 5_000_000_000n;
+  assert.equal(guard.checkMonotonic(), true);
+  assert.match(guard.tamperReason, /rolled back/i);
+
+  // Clear tamper & verify forward jump detection against network time
+  guard.clearTamper();
+  assert.equal(guard.tampered, false);
+  assert.equal(guard.evaluateNetworkTime(wall - 600_000), true);
+  assert.match(guard.tamperReason, /network time/i);
+});
+
+test('date_range schedule activates on specific day and multi-day date intervals (including overnight)', () => {
+  const cfg = {
+    quickFocusUntil: 0,
+    usageLockoutUntil: 0,
+    schedules: [
+      {
+        id: 'dec-exams',
+        name: 'December Exam Prep',
+        type: 'date_range',
+        startDate: '2026-12-13',
+        endDate: '2026-12-19',
+        days: [],
+        start: '10:00',
+        end: '13:00',
+        enabled: true
+      },
+      {
+        id: 'dec-night',
+        name: 'Dec 20 Night',
+        type: 'date_range',
+        startDate: '2026-12-20',
+        endDate: '2026-12-20',
+        days: [],
+        start: '22:00',
+        end: '02:00',
+        enabled: true
+      }
+    ]
+  };
+
+  // Dec 12 at 11:00 AM -> before range
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 12, 11, 0, 0).getTime()).active, false);
+  // Dec 13 at 10:00 AM -> start boundary active
+  const dec13 = evaluateScheduleState(cfg, new Date(2026, 11, 13, 10, 0, 0).getTime());
+  assert.equal(dec13.active, true);
+  assert.equal(dec13.activeScheduleName, 'December Exam Prep');
+  // Dec 19 at 12:59 PM -> end day active
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 19, 12, 59, 0).getTime()).active, true);
+  // Dec 19 at 1:00 PM -> ended
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 19, 13, 0, 0).getTime()).active, false);
+  // Dec 20 at 11:00 AM -> outside range
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 20, 11, 0, 0).getTime()).active, false);
+
+  // Overnight single-day schedule on Dec 20 (22:00 -> Dec 21 02:00)
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 20, 23, 0, 0).getTime()).active, true);
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 21, 1, 30, 0).getTime()).active, true);
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 21, 2, 0, 0).getTime()).active, false);
+});
+
+test('usageLockoutUntil activates blocking with Usage-Based Lockout label', () => {
+  const now = Date.now();
+  const cfg = {
+    quickFocusUntil: 0,
+    usageLockoutUntil: now + 900_000,
+    usageLockoutName: 'Usage Lockout: Social Cap',
+    schedules: []
+  };
+  const s = evaluateScheduleState(cfg, now);
+  assert.equal(s.active, true);
+  assert.equal(s.reason, 'usage_lockout');
+  assert.equal(s.activeScheduleName, 'Usage Lockout: Social Cap');
+});
+
+test('repeatMonthly date_range activates on matching monthdays across different months', () => {
+  const cfg = {
+    quickFocusUntil: 0,
+    usageLockoutUntil: 0,
+    schedules: [
+      {
+        id: 'monthly-study',
+        name: 'Monthly 13-19 Block',
+        type: 'date_range',
+        startDate: '2026-12-13',
+        endDate: '2026-12-19',
+        repeatMonthly: true,
+        days: [],
+        start: '10:00',
+        end: '13:00',
+        enabled: true
+      }
+    ]
+  };
+
+  // Dec 15 at 11:00 AM -> active
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 15, 11, 0, 0).getTime()).active, true);
+  // Jan 13 (next month!) at 10:30 AM -> active because repeatMonthly is true
+  assert.equal(evaluateScheduleState(cfg, new Date(2027, 0, 13, 10, 30, 0).getTime()).active, true);
+  // Jan 20 at 11:00 AM -> inactive
+  assert.equal(evaluateScheduleState(cfg, new Date(2027, 0, 20, 11, 0, 0).getTime()).active, false);
+});

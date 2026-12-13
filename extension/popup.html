@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>FocusGuard</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup">
+    <header class="header">
+      <div class="brand">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span>FocusGuard</span>
+      </div>
+      <span id="daemon-pill" class="pill pill-muted">Checking</span>
+    </header>
+
+    <section class="status-card" aria-live="polite">
+      <div id="state-label" class="state-title">Loading status...</div>
+      <div id="state-detail" class="state-sub">Connecting to local service</div>
+    </section>
+
+    <section class="section">
+      <div class="section-label">Quick Focus (No Password Needed)</div>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" data-minutes="25">25 min</button>
+        <button type="button" class="btn btn-primary" data-minutes="50">50 min</button>
+        <button type="button" class="btn btn-secondary" data-minutes="90">90 min</button>
+      </div>
+      <p id="action-msg" class="msg" role="alert"></p>
+    </section>
+
+    <section class="section">
+      <div class="section-label">YouTube Whitelist Helper</div>
+      <button type="button" id="scan-subs-btn" class="btn btn-secondary btn-full">Scan My YT Subscriptions</button>
+      <p id="scan-msg" class="msg msg-info" aria-live="polite"></p>
+    </section>
+
+    <footer class="footer">
+      <button type="button" id="open-dashboard" class="btn btn-secondary btn-full">Open Control Dashboard</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

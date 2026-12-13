@@ -1,0 +1,8 @@
+service/FocusGuardService.exe
+app/FocusGuardApp.exe
+dist/
+focusguard-edu-whitelist.json
+*.log
+*.log.old
+*.tmp
+.DS_Store

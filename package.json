@@ -1,0 +1,16 @@
+{
+  "name": "focusguard",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Zero-dependency Windows study/work website blocker, Lock Me Out-style lockouts, YouTube Educational-Only Mode, and Zero-Setup Accountability Partner protection.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node scripts/verify.js --build-only",
+    "check": "node scripts/verify.js",
+    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1",
+    "doctor": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/doctor.ps1",
+    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1",
+    "update:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update.ps1",
+    "uninstall:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uninstall.ps1"
+  }
+}

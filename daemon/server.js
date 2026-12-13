@@ -1,0 +1,1189 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const path = require('node:path');
+const {
+  loadConfig,
+  saveConfig,
+  verifySecret,
+  hashSecret,
+  normalizeRecoveryInput,
+  validateConfigUpdate
+} = require('./config');
+const { evaluateScheduleState, ClockGuard } = require('./scheduler');
+const { Enforcer, applyBrowserPolicies, hardenAclsAndService, lockPartnerKey, resolveTrustedSourceDir, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
+const { UsageTracker } = require('./usage');
+const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
+const {
+  DEFAULT_RELAY_URL,
+  validateBotToken,
+  validateChatId,
+  validateEmail,
+  validateEmailAppPassword,
+  validateResendKey,
+  validateBrevoKey,
+  validatePartnerToken,
+  maskChatId,
+  maskEmail,
+  sendTelegramMessage,
+  sendEmail,
+  startRelayTelegramPair,
+  checkRelayTelegramPair,
+  sendViaRelay,
+  detectLatestChatId,
+  loadPartnerSecret,
+  savePartnerSecret,
+  deletePartnerSecret,
+  OtpManager,
+  AlertThrottler
+} = require('./telegram');
+
+const DEFAULT_PORT = Number(process.env.FOCUSGUARD_PORT || 48291);
+const SESSION_TTL_MS = 10 * 60_000;
+const EXTENSIONS_UNLOCK_MS = 5 * 60_000;
+const EMERGENCY_COOLDOWN_MS = 72 * 60 * 60_000;
+const MAX_BODY_BYTES = 128 * 1024;
+let APP_VERSION = '1.0.0';
+try {
+  APP_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version || '1.0.0';
+} catch {
+  // Fallback when package.json is absent.
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png'
+};
+
+function isAllowedOrigin(origin, port) {
+  if (!origin) return true;
+  if (origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`) return true;
+  if (origin.startsWith('chrome-extension://')) return true;
+  return false;
+}
+
+function setSecurityHeaders(res, origin, port) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+  );
+  if (origin && isAllowedOrigin(origin, port)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FocusGuard-Token');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+  }
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        req.destroy();
+        reject(new Error('Payload too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function fetchHttpsText(urlStr, redirects = 3) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      return reject(new Error('Invalid URL'));
+    }
+    const host = parsed.hostname.toLowerCase();
+    // Strict SSRF allowlist: only resolve YouTube hostnames.
+    if (
+      parsed.protocol !== 'https:' ||
+      !['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)
+    ) {
+      return reject(new Error('Only YouTube URLs are allowed'));
+    }
+
+    const req = https.get(
+      parsed,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) FocusGuard/1.0',
+          'Accept-Language': 'en-US,en;q=0.9'
+        },
+        timeout: 5000
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          resolve(fetchHttpsText(nextUrl, redirects - 1));
+          return;
+        }
+        if (res.statusCode >= 400) {
+          res.resume();
+          return reject(new Error(`YouTube returned HTTP ${res.statusCode}`));
+        }
+        let total = 0;
+        const parts = [];
+        res.on('data', (d) => {
+          total += d.length;
+          // Read first 512 KB — metadata tags and player config are near the top.
+          if (total <= 512 * 1024) parts.push(d);
+          else res.destroy();
+        });
+        res.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+        res.on('close', () => resolve(Buffer.concat(parts).toString('utf8')));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('YouTube lookup timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+async function resolveYoutubeChannel(rawInput) {
+  const input = String(rawInput || '').trim();
+  if (!input) throw new Error('Enter a YouTube channel URL, @handle, or UC... ID');
+
+  let targetUrl = '';
+  const directId = extractChannelId(input);
+  if (/^UC[\w-]{22}$/.test(input)) {
+    targetUrl = `https://www.youtube.com/channel/${input}`;
+  } else if (input.startsWith('@')) {
+    targetUrl = `https://www.youtube.com/${input.replace(/\s+/g, '')}`;
+  } else if (/^https?:\/\//i.test(input)) {
+    targetUrl = input.replace(/^http:\/\//i, 'https://');
+  } else if (directId) {
+    targetUrl = `https://www.youtube.com/channel/${directId}`;
+  } else {
+    targetUrl = `https://www.youtube.com/@${input.replace(/^@+/, '').replace(/\s+/g, '')}`;
+  }
+
+  const html = await fetchHttpsText(targetUrl);
+  const idMatch =
+    html.match(/"externalId":"(UC[\w-]{22})"/) ||
+    html.match(/"channelId":"(UC[\w-]{22})"/) ||
+    html.match(/<link[^>]+rel="canonical"[^>]+href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})"/i) ||
+    html.match(/itemprop="channelId"\s+content="(UC[\w-]{22})"/i);
+  const handleMatch =
+    html.match(/"vanityChannelUrl":"https?:\/\/www\.youtube\.com\/(@[A-Za-z0-9._-]+)"/) ||
+    html.match(/https:\/\/www\.youtube\.com\/(@[A-Za-z0-9._-]+)/);
+  const titleMatch =
+    html.match(/"ownerChannelName":"([^"]+)"/) ||
+    html.match(/"channelMetadataRenderer":\{"title":"([^"]+)"/) ||
+    html.match(/<meta property="og:title" content="([^"]+)"/i);
+
+  const id = (idMatch && idMatch[1]) || directId || '';
+  const handle = normalizeHandle((handleMatch && handleMatch[1]) || (input.startsWith('@') ? input : ''));
+  const rawName = (titleMatch && titleMatch[1]) || handle || id;
+  const name = rawName
+    .replace(/\\u0026/g, '&')
+    .replace(/&amp;/g, '&')
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .trim();
+
+  if (!id && !handle) throw new Error('Could not resolve a YouTube channel from that input');
+  return { id, handle, name: name || handle || id };
+}
+
+function createServer({
+  dataDir = process.env.FOCUSGUARD_DATA_DIR || 'C:\\ProgramData\\FocusGuard',
+  dashboardDir = path.join(__dirname, '..', 'dashboard'),
+  port = DEFAULT_PORT,
+  dryRun = false,
+  telegramSender = sendTelegramMessage,
+  emailSender = sendEmail,
+  telegramDetector = detectLatestChatId,
+  relayUrl = DEFAULT_RELAY_URL,
+  relayClient = {
+    startTelegramPair: startRelayTelegramPair,
+    checkTelegramPair: checkRelayTelegramPair,
+    send: sendViaRelay
+  },
+  nowFn = () => Date.now()
+} = {}) {
+  const clockGuard = new ClockGuard({ nowFn });
+  const enforcer = new Enforcer({ dataDir, dryRun, nowFn });
+  const usageTracker = new UsageTracker({ dataDir, dryRun, nowFn });
+  const otpManager = new OtpManager({ nowFn });
+  const alertThrottler = new AlertThrottler({ nowFn });
+  const sessions = new Map(); // token -> expiresAt
+  const authRate = { failures: 0, lockedUntil: 0 };
+  let lastUsageTickMs = nowFn();
+
+  let stateCache = loadConfig(dataDir);
+  if (!stateCache.config) {
+    throw new Error(`FocusGuard config not initialized in ${dataDir}: ${stateCache.error}`);
+  }
+
+  function reloadFromDisk() {
+    const loaded = loadConfig(dataDir);
+    if (loaded.config) stateCache = loaded;
+    else stateCache.configTampered = true;
+    return stateCache;
+  }
+
+  function persistConfig(nextCfg) {
+    saveConfig(dataDir, nextCfg, stateCache.secretKey);
+    stateCache = { ...stateCache, config: nextCfg, configTampered: false };
+  }
+
+  function getScheduleState() {
+    clockGuard.checkMonotonic();
+    return evaluateScheduleState(stateCache.config, nowFn(), {
+      clockTampered: clockGuard.tampered,
+      configTampered: stateCache.configTampered
+    });
+  }
+
+  function getEffectiveRelayUrl() {
+    const p = stateCache.config.partner || {};
+    return String(p.relayUrl || relayUrl || DEFAULT_RELAY_URL || '').trim();
+  }
+
+  function providerDisplayName(provider) {
+    if (provider === 'email') return 'Email';
+    if (provider === 'telegram') return 'Telegram';
+    return 'Master Password';
+  }
+
+  function sendViaProvider(provider, secret, target, text, opts = {}) {
+    if (opts.managed) {
+      const rUrl = opts.relayUrl || getEffectiveRelayUrl();
+      if (!rUrl) {
+        return Promise.reject(new Error('Zero-setup FocusGuard Relay URL is not configured.'));
+      }
+      return relayClient.send({
+        relayUrl: rUrl,
+        provider,
+        target,
+        partnerToken: provider === 'telegram' ? secret : '',
+        kind: opts.kind || 'alert',
+        code: opts.code || '',
+        action: opts.action || 'setup_complete',
+        partnerName: opts.partnerName || 'Partner'
+      });
+    }
+    if (provider === 'email') {
+      const svc = ['resend', 'brevo', 'smtp'].includes(opts.emailService) ? opts.emailService : 'smtp';
+      return emailSender({
+        emailService: svc,
+        senderEmail: opts.senderEmail || '',
+        appPassword: secret,
+        toEmail: target,
+        subject: opts.subject || 'FocusGuard Security Notice',
+        text
+      });
+    }
+    return telegramSender(secret, target, text);
+  }
+
+  function getPartnerPublicSummary() {
+    const p = stateCache.config.partner || {};
+    const enabled = Boolean(p.enabled);
+    const managed = Boolean(p.managed);
+    const provider = enabled ? (p.provider === 'email' ? 'email' : 'telegram') : 'password';
+    const emailService = provider === 'email'
+      ? (managed ? 'managed' : (['resend', 'brevo', 'smtp'].includes(p.emailService) ? p.emailService : 'smtp'))
+      : '';
+    const emergencyUnlockAt = Number(p.emergencyUnlockAt || 0);
+    const emergencyReady = enabled && emergencyUnlockAt > 0 && nowFn() >= emergencyUnlockAt && !clockGuard.tampered;
+    return {
+      enabled,
+      managed,
+      provider,
+      emailService,
+      providerLabel: providerDisplayName(provider),
+      partnerName: String(p.partnerName || ''),
+      chatIdMasked: provider === 'email' ? maskEmail(p.chatId || '') : maskChatId(p.chatId || ''),
+      senderEmailMasked: provider === 'email' && !managed && p.senderEmail ? maskEmail(p.senderEmail) : '',
+      alertsEnabled: p.alertsEnabled !== false,
+      emergencyUnlockAt,
+      emergencyReady
+    };
+  }
+
+  function buildPublicStatus() {
+    const cfg = stateCache.config;
+    const sched = getScheduleState();
+    return {
+      version: APP_VERSION,
+      active: sched.active,
+      reason: sched.reason,
+      activeScheduleName: sched.activeScheduleName,
+      endsAt: sched.endsAt,
+      remainingMs: sched.remainingMs,
+      clockTampered: clockGuard.tampered,
+      clockTamperReason: clockGuard.tamperReason,
+      configTampered: stateCache.configTampered,
+      shieldLocked: Boolean(cfg.shieldLocked),
+      setupCompleted: Boolean(cfg.setupCompleted),
+      relayConfigured: Boolean(getEffectiveRelayUrl()),
+      extensionsUnlockUntil: Number(cfg.extensionsUnlockUntil || 0),
+      selfUpdateAvailable: Boolean(resolveTrustedSourceDir(dataDir)),
+      quickFocusUntil: Number(cfg.quickFocusUntil || 0),
+      usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
+      usageLockoutName: String(cfg.usageLockoutName || ''),
+      usageLockouts: Array.isArray(cfg.usageLockouts) ? cfg.usageLockouts : [],
+      usage: usageTracker.getSnapshot(cfg.usageLockouts || []),
+      partner: getPartnerPublicSummary(),
+      heartbeats: enforcer.getHeartbeatSnapshot(),
+      missingHeartbeatBrowsers: enforcer.missingHeartbeatBrowsers,
+      blockedDomains: cfg.blockedDomains,
+      schedules: cfg.schedules,
+      youtube: cfg.youtube,
+      serverTime: nowFn()
+    };
+  }
+
+  function verifyAuth(req) {
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Bearer ')) return null;
+    const token = auth.slice(7).trim();
+    const exp = sessions.get(token);
+    const now = nowFn();
+    if (!exp || exp < now) {
+      sessions.delete(token);
+      return null;
+    }
+    sessions.set(token, now + SESSION_TTL_MS);
+    return token;
+  }
+
+  function verifyMasterOrRecovery(secret) {
+    const cfg = stateCache.config;
+    if (verifySecret(secret, cfg.passwordHash)) return 'password';
+    if (verifySecret(normalizeRecoveryInput(secret), cfg.recoveryHash)) return 'recovery';
+    return null;
+  }
+
+  function verifyHeartbeatToken(req) {
+    const expected = String(stateCache.config.heartbeatToken || '');
+    const actual = String(req.headers['x-focusguard-token'] || '');
+    if (!expected || !actual) return false;
+    const a = Buffer.from(actual, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  function firePartnerAlert(kind, message, force = false) {
+    const p = stateCache.config.partner || {};
+    if (!p.enabled || !p.chatId || (!force && p.alertsEnabled === false)) return;
+    const provider = p.provider === 'email' ? 'email' : 'telegram';
+    const managed = Boolean(p.managed);
+    const secret = loadPartnerSecret(dataDir);
+    if ((!managed || provider === 'telegram') && !secret) return;
+    if (!force && !alertThrottler.shouldSend(kind)) return;
+    Promise.resolve(
+      sendViaProvider(provider, secret, p.chatId, message, {
+        managed,
+        kind: 'alert',
+        action: kind,
+        partnerName: p.partnerName || 'Partner',
+        emailService: p.emailService || 'smtp',
+        senderEmail: p.senderEmail || '',
+        subject: 'FocusGuard Security Alert'
+      })
+    ).catch(() => {});
+  }
+
+  function verifyProtectedAction(purpose, secret) {
+    const cfg = stateCache.config;
+    const p = cfg.partner || {};
+    if (!p.enabled) {
+      return verifyMasterOrRecovery(secret);
+    }
+    // Accountability Partner Lock active: accept Partner 6-digit OTP, Recovery Code, or elapsed 72h Emergency Escape + Password.
+    const otpCheck = otpManager.verify(purpose, secret);
+    if (otpCheck.ok) return 'partner_otp';
+    if (verifySecret(normalizeRecoveryInput(secret), cfg.recoveryHash)) return 'recovery';
+    const emergencyUnlockAt = Number(p.emergencyUnlockAt || 0);
+    if (emergencyUnlockAt > 0 && nowFn() >= emergencyUnlockAt && !clockGuard.tampered) {
+      if (verifySecret(secret, cfg.passwordHash)) return 'emergency_password';
+    }
+    return null;
+  }
+
+  async function runTick() {
+    if (!dryRun) {
+      clockGuard.pollNetworkTime().catch(() => {});
+    }
+    let sched = getScheduleState();
+    let res = await enforcer.tick(stateCache.config, sched);
+
+    const now = nowFn();
+    const deltaSec = Math.max(0, Math.min(30, (now - lastUsageTickMs) / 1000));
+    lastUsageTickMs = now;
+
+    if (!sched.active && deltaSec > 0) {
+      const signals = enforcer.getActiveUsageSignals(stateCache.config.blockedDomains || []);
+      usageTracker.recordTick({
+        deltaSec,
+        anyBrowserActive: signals.anyBrowserActive,
+        distractingActive: signals.distractingActive
+      });
+      const triggered = usageTracker.evaluateRules(stateCache.config.usageLockouts || [], false);
+      if (triggered) {
+        const nextCfg = {
+          ...stateCache.config,
+          usageLockoutUntil: Math.max(Number(stateCache.config.usageLockoutUntil || 0), triggered.untilMs),
+          usageLockoutName: `Usage Lockout: ${triggered.rule.name}`
+        };
+        persistConfig(nextCfg);
+        sched = getScheduleState();
+        res = await enforcer.tick(stateCache.config, sched);
+      }
+    }
+
+    if (clockGuard.tampered) {
+      firePartnerAlert('clock_tamper', `[FocusGuard Alert]\nSystem clock tampering detected: ${clockGuard.tamperReason}\nFail-closed lock is active.`);
+    }
+    if (stateCache.configTampered) {
+      firePartnerAlert('config_tamper', '[FocusGuard Alert]\nConfig file integrity mismatch detected. Fail-closed lock is active.');
+    }
+    if (res && res.missingHeartbeatBrowsers && res.missingHeartbeatBrowsers.length > 0) {
+      firePartnerAlert(
+        'missing_heartbeat',
+        `[FocusGuard Alert]\nFocusGuard extension stopped responding in: ${res.missingHeartbeatBrowsers.join(', ')} during an active study schedule. YouTube has been blocked system-wide.`
+      );
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const actualPort = server.address()?.port || port;
+    const origin = req.headers.origin || '';
+    if (origin && !isAllowedOrigin(origin, actualPort)) {
+      return sendJson(res, 403, { error: 'Origin not allowed' });
+    }
+    setSecurityHeaders(res, origin, actualPort);
+
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      return res.end();
+    }
+
+    const url = new URL(req.url || '/', `http://127.0.0.1:${actualPort}`);
+    const pathname = url.pathname;
+
+    try {
+      // Serve static dashboard UI.
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+        const safePath = path.resolve(dashboardDir, rel);
+        if (!safePath.startsWith(path.resolve(dashboardDir)) || !fs.existsSync(safePath)) {
+          return sendJson(res, 404, { error: 'Not found' });
+        }
+        const ext = path.extname(safePath).toLowerCase();
+        res.statusCode = 200;
+        res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
+        return fs.createReadStream(safePath).pipe(res);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/status') {
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/heartbeat') {
+        if (!verifyHeartbeatToken(req)) {
+          return sendJson(res, 401, { error: 'Invalid heartbeat token' });
+        }
+        const body = await readJsonBody(req);
+        enforcer.recordHeartbeat(body.browser, {
+          activeDomain: body.activeDomain,
+          browserFocused: body.browserFocused
+        });
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/youtube/subscriptions') {
+        const scanPath = path.join(dataDir, 'subscriptions-scan.json');
+        if (!fs.existsSync(scanPath)) {
+          return sendJson(res, 200, { scannedAt: 0, count: 0, browser: '', channels: [] });
+        }
+        const raw = JSON.parse(fs.readFileSync(scanPath, 'utf8'));
+        return sendJson(res, 200, raw);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/youtube/subscriptions') {
+        if (!verifyHeartbeatToken(req)) {
+          return sendJson(res, 401, { error: 'Invalid heartbeat token' });
+        }
+        const body = await readJsonBody(req, 1024 * 1024);
+        if (!Array.isArray(body.channels)) {
+          return sendJson(res, 400, { error: 'channels array required' });
+        }
+        const cleaned = [];
+        const seen = new Set();
+        for (const raw of body.channels.slice(0, 5000)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const id = extractChannelId(raw.id || '') || '';
+          const handle = normalizeHandle(raw.handle || '');
+          const name = String(raw.name || handle || id || '').trim().slice(0, 120);
+          const description = String(raw.description || '').trim().slice(0, 200);
+          const key = id || handle;
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          cleaned.push({ id, handle, name, description });
+        }
+        const payload = {
+          browser: String(body.browser || '').slice(0, 20),
+          scannedAt: Number(body.scannedAt) || Date.now(),
+          meta: body.meta && typeof body.meta === 'object' ? body.meta : null,
+          count: cleaned.length,
+          channels: cleaned
+        };
+        const scanPath = path.join(dataDir, 'subscriptions-scan.json');
+        const tmpPath = `${scanPath}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+        fs.renameSync(tmpPath, scanPath);
+        return sendJson(res, 200, { ok: true, count: cleaned.length });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/focus/start') {
+        const body = await readJsonBody(req);
+        const now = nowFn();
+        let proposed = 0;
+        if (body.untilMs !== undefined && body.untilMs !== null) {
+          const target = Number(body.untilMs);
+          if (!Number.isFinite(target) || target < now + 30_000 || target > now + 31 * 24 * 60 * 60_000) {
+            return sendJson(res, 400, { error: 'Lockout end time must be between 1 minute and 31 days from now' });
+          }
+          proposed = Math.round(target);
+        } else {
+          const minutes = Number(body.minutes);
+          if (!Number.isFinite(minutes) || minutes < 1 || minutes > 4320) {
+            return sendJson(res, 400, { error: 'Regular Lockout duration must be between 1 minute and 72 hours (4320 min)' });
+          }
+          proposed = now + Math.round(minutes * 60_000);
+        }
+        // Tightening lockout never needs unlock/OTP, and never shortens an existing timer.
+        const nextCfg = {
+          ...stateCache.config,
+          quickFocusUntil: Math.max(Number(stateCache.config.quickFocusUntil || 0), proposed)
+        };
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      // Additive controls (adding schedules, usage lockouts, blocked domains, and YouTube channels) never require unlock / Partner OTP.
+      if (req.method === 'POST' && pathname === '/api/schedules/add') {
+        const body = await readJsonBody(req);
+        const entry = {
+          name: body.name,
+          type: body.type === 'date_range' ? 'date_range' : 'weekly',
+          startDate: body.startDate || '',
+          endDate: body.endDate || '',
+          repeatMonthly: Boolean(body.repeatMonthly),
+          start: body.start,
+          end: body.end,
+          days: body.days,
+          enabled: true
+        };
+        const nextCfg = validateConfigUpdate(
+          { schedules: [...(stateCache.config.schedules || []), entry] },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/usage-lockouts/add') {
+        const body = await readJsonBody(req);
+        const entry = {
+          name: body.name,
+          scope: body.scope === 'all_browsers' ? 'all_browsers' : 'distracting_sites',
+          limitMinutes: body.limitMinutes,
+          windowMinutes: body.windowMinutes,
+          lockoutMinutes: body.lockoutMinutes,
+          activeMode: ['always', 'weekly', 'date_range'].includes(body.activeMode) ? body.activeMode : 'always',
+          days: Array.isArray(body.days) ? body.days : [],
+          startDate: body.startDate || '',
+          endDate: body.endDate || '',
+          repeatMonthly: Boolean(body.repeatMonthly),
+          enabled: true
+        };
+        const nextCfg = validateConfigUpdate(
+          { usageLockouts: [...(stateCache.config.usageLockouts || []), entry] },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/domains/add') {
+        const body = await readJsonBody(req);
+        const domain = String(body.domain || '').trim();
+        if (!domain) return sendJson(res, 400, { error: 'Domain is required' });
+        const nextCfg = validateConfigUpdate(
+          { blockedDomains: [...(stateCache.config.blockedDomains || []), domain] },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/youtube/resolve') {
+        const body = await readJsonBody(req);
+        const resolved = await resolveYoutubeChannel(body.input);
+        return sendJson(res, 200, resolved);
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/youtube/whitelist/add' || pathname === '/api/youtube/blocklist/add')) {
+        const body = await readJsonBody(req);
+        const resolved = body.input
+          ? await resolveYoutubeChannel(body.input)
+          : { id: body.id || '', handle: body.handle || '', name: body.name || '' };
+        if (!resolved.id && !resolved.handle) {
+          return sendJson(res, 400, { error: 'Channel URL, @handle, or UC... ID is required' });
+        }
+        const fieldKey = pathname === '/api/youtube/whitelist/add' ? 'whitelistedChannels' : 'blockedChannels';
+        const existing = (stateCache.config.youtube && stateCache.config.youtube[fieldKey]) || [];
+        const nextCfg = validateConfigUpdate(
+          { youtube: { [fieldKey]: [...existing, resolved] } },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, { ...buildPublicStatus(), addedChannel: resolved });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/request-otp') {
+        const body = await readJsonBody(req);
+        const purpose = String(body.purpose || '').trim();
+        const PURPOSE_LABELS = {
+          unlock: 'Unlock FocusGuard Settings',
+          uninstall: 'UNINSTALL FocusGuard',
+          update: 'Update FocusGuard'
+        };
+        if (!PURPOSE_LABELS[purpose]) {
+          return sendJson(res, 400, { error: 'Invalid approval purpose' });
+        }
+        const p = stateCache.config.partner || {};
+        if (!p.enabled || !p.chatId) {
+          return sendJson(res, 400, { error: 'Accountability Partner is not enabled' });
+        }
+        const provider = p.provider === 'email' ? 'email' : 'telegram';
+        const providerLabel = providerDisplayName(provider);
+        const managed = Boolean(p.managed);
+        const secret = loadPartnerSecret(dataDir);
+        if ((!managed || provider === 'telegram') && !secret) {
+          return sendJson(res, 400, { error: `Partner ${providerLabel} key is missing on disk` });
+        }
+        const code = otpManager.issue(purpose);
+        const ts = new Date(nowFn()).toLocaleString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        });
+        const msg =
+          `[FocusGuard Approval Code]\n` +
+          `Action: ${PURPOSE_LABELS[purpose]}\n` +
+          `Code: ${code}\n` +
+          `Valid for: 5 minutes\n` +
+          `Time: ${ts}\n\n` +
+          `Share this 6-digit code only if you approve this request.`;
+        try {
+          await sendViaProvider(provider, secret, p.chatId, msg, {
+            managed,
+            kind: 'approval_otp',
+            code,
+            action: purpose,
+            partnerName: p.partnerName || 'Partner',
+            emailService: p.emailService || 'smtp',
+            senderEmail: p.senderEmail || '',
+            subject: `FocusGuard 6-Digit Approval Code (${PURPOSE_LABELS[purpose]})`
+          });
+        } catch (err) {
+          otpManager.records.delete(purpose);
+          throw err;
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          provider,
+          providerLabel,
+          sentTo: p.partnerName || 'Partner',
+          expiresInSec: 300
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/emergency-start') {
+        const p = stateCache.config.partner || {};
+        if (!p.enabled) {
+          return sendJson(res, 400, { error: 'Accountability Partner is not enabled' });
+        }
+        const now = nowFn();
+        if (Number(p.emergencyUnlockAt || 0) <= now) {
+          const nextCfg = {
+            ...stateCache.config,
+            partner: { ...p, emergencyUnlockAt: now + EMERGENCY_COOLDOWN_MS }
+          };
+          persistConfig(nextCfg);
+          firePartnerAlert(
+            'emergency_start',
+            '[FocusGuard URGENT Alert]\n72-hour Emergency Escape was started on this PC.\nIf not cancelled, Master Password unlock will be permitted after 72 hours.',
+            true
+          );
+        }
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/emergency-cancel') {
+        const p = stateCache.config.partner || {};
+        if (!p.enabled) {
+          return sendJson(res, 400, { error: 'Accountability Partner is not enabled' });
+        }
+        if (Number(p.emergencyUnlockAt || 0) > 0) {
+          const nextCfg = {
+            ...stateCache.config,
+            partner: { ...p, emergencyUnlockAt: 0 }
+          };
+          persistConfig(nextCfg);
+          firePartnerAlert(
+            'emergency_cancel',
+            '[FocusGuard Notice]\nThe 72-hour Emergency Escape countdown was cancelled.',
+            true
+          );
+        }
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/login') {
+        const now = nowFn();
+        if (authRate.lockedUntil > now) {
+          const waitSec = Math.ceil((authRate.lockedUntil - now) / 1000);
+          return sendJson(res, 429, { error: `Too many attempts. Try again in ${waitSec}s.` });
+        }
+        const body = await readJsonBody(req);
+        const method = verifyProtectedAction('unlock', String(body.password || ''));
+        if (!method) {
+          authRate.failures += 1;
+          if (authRate.failures >= 5) {
+            const backoff = Math.min(300_000, 30_000 * Math.pow(2, authRate.failures - 5));
+            authRate.lockedUntil = now + backoff;
+          }
+          const p = stateCache.config.partner || {};
+          const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
+          const msg = p.enabled
+            ? `Accountability Partner lock is active. Request a 6-digit ${pLabel} code from your partner.`
+            : 'Incorrect Master Password or Recovery Code';
+          return sendJson(res, 401, { error: msg });
+        }
+        authRate.failures = 0;
+        authRate.lockedUntil = 0;
+        const token = crypto.randomBytes(32).toString('hex');
+        sessions.set(token, now + SESSION_TTL_MS);
+        return sendJson(res, 200, { token, method, expiresInMs: SESSION_TTL_MS });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/logout') {
+        const tok = verifyAuth(req);
+        if (tok) sessions.delete(tok);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/maintenance/self-update') {
+        if (!verifyHeartbeatToken(req)) {
+          return sendJson(res, 401, { error: 'Valid local FocusGuard token required for self-update' });
+        }
+        const result = performSelfUpdate(dataDir, { dryRun });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/maintenance/prepare-update') {
+        const body = await readJsonBody(req);
+        // Software updates never require Accountability Partner OTP: authorize via local token.json OR Master Password / Recovery Code.
+        let method = null;
+        if (verifyHeartbeatToken(req)) {
+          method = 'local_token';
+        } else {
+          method = verifyMasterOrRecovery(String(body.password || '')) ||
+            verifyProtectedAction('update', String(body.password || ''));
+        }
+        if (!method) {
+          return sendJson(res, 401, { error: 'Valid local FocusGuard token or Master Password required to update' });
+        }
+        const result = prepareUpdate(dataDir, { dryRun });
+        return sendJson(res, 200, {
+          ok: true,
+          method,
+          shieldLocked: Boolean(stateCache.config.shieldLocked),
+          ...result
+        });
+      }
+
+      // Uninstall authenticates directly with Partner OTP (when enabled) or Master Password / Recovery Code.
+      if (req.method === 'POST' && pathname === '/api/uninstall') {
+        const body = await readJsonBody(req);
+        const method = verifyProtectedAction('uninstall', String(body.password || ''));
+        if (!method) {
+          const p = stateCache.config.partner || {};
+          const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
+          const msg = p.enabled
+            ? `Partner 6-digit ${pLabel} approval code (or Recovery Code) required to uninstall`
+            : 'Valid Master Password or Recovery Code required to uninstall';
+          return sendJson(res, 401, { error: msg });
+        }
+        firePartnerAlert(
+          'uninstall',
+          '[FocusGuard Alert]\nFocusGuard uninstall was authorized and started on this PC.',
+          true
+        );
+        const result = performUninstall(dataDir, { dryRun });
+        return sendJson(res, 200, { ok: true, method, ...result });
+      }
+
+      // All remaining /api/* routes require an active unlocked session.
+      const sessionToken = verifyAuth(req);
+      if (!sessionToken) {
+        return sendJson(res, 401, { error: 'Settings unlock required' });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/setup/complete') {
+        const nextCfg = { ...stateCache.config, setupCompleted: true };
+        persistConfig(nextCfg);
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/relay/telegram-start') {
+        const rUrl = getEffectiveRelayUrl();
+        if (!rUrl) {
+          return sendJson(res, 400, { error: 'Zero-setup FocusGuard Relay URL is not configured yet.' });
+        }
+        const started = await relayClient.startTelegramPair(rUrl);
+        return sendJson(res, 200, started);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/relay/telegram-status') {
+        const rUrl = getEffectiveRelayUrl();
+        if (!rUrl) {
+          return sendJson(res, 400, { error: 'Zero-setup FocusGuard Relay URL is not configured yet.' });
+        }
+        const body = await readJsonBody(req);
+        const result = await relayClient.checkTelegramPair(rUrl, body.code);
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/detect-chat') {
+        const body = await readJsonBody(req);
+        const botToken = validateBotToken(body.botToken);
+        const detected = await telegramDetector(botToken);
+        return sendJson(res, 200, detected);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/setup-start') {
+        const body = await readJsonBody(req);
+        const provider = body.provider === 'email' ? 'email' : 'telegram';
+        const managed = Boolean(body.managed);
+        const providerLabel = providerDisplayName(provider);
+        const partnerName = String(body.partnerName || '').trim().slice(0, 60) || 'Partner';
+
+        let secret = '';
+        let chatId = '';
+        let senderEmail = '';
+        let emailService = managed ? 'managed' : 'resend';
+
+        if (managed) {
+          const rUrl = getEffectiveRelayUrl();
+          if (!rUrl) {
+            return sendJson(res, 400, { error: 'Zero-setup FocusGuard Relay is not configured yet. Deploy relay/ to Cloudflare or use Advanced custom mode.' });
+          }
+          if (provider === 'email') {
+            chatId = validateEmail(body.email || body.chatId);
+          } else {
+            chatId = validateChatId(body.chatId);
+            secret = validatePartnerToken(body.partnerToken);
+          }
+        } else if (provider === 'email') {
+          emailService = ['resend', 'brevo', 'smtp'].includes(body.emailService) ? body.emailService : 'resend';
+          chatId = validateEmail(body.email || body.chatId);
+          const rawSender = String(body.senderEmail || '').trim();
+          const rawKey = body.appPassword || body.apiKey || body.botToken;
+          if (emailService === 'resend') {
+            secret = validateResendKey(rawKey);
+            senderEmail = rawSender ? validateEmail(rawSender) : '';
+          } else if (emailService === 'brevo') {
+            secret = validateBrevoKey(rawKey);
+            senderEmail = rawSender ? validateEmail(rawSender) : chatId;
+          } else {
+            secret = validateEmailAppPassword(rawKey);
+            senderEmail = rawSender ? validateEmail(rawSender) : chatId;
+          }
+        } else {
+          secret = validateBotToken(body.botToken);
+          chatId = validateChatId(body.chatId);
+        }
+
+        const code = otpManager.issue('setup', { provider, managed, emailService, secret, chatId, senderEmail, partnerName });
+        const msg =
+          `[FocusGuard Partner Setup]\n` +
+          `Verification Code: ${code}\n` +
+          `Valid for: 5 minutes\n\n` +
+          `Share this 6-digit code to activate ${providerLabel} Accountability Partner Lock for ${partnerName}.`;
+        try {
+          await sendViaProvider(provider, secret, chatId, msg, {
+            managed,
+            kind: 'setup_otp',
+            code,
+            action: 'setup',
+            partnerName,
+            emailService,
+            senderEmail,
+            subject: 'FocusGuard Partner Setup Verification Code'
+          });
+        } catch (err) {
+          otpManager.records.delete('setup');
+          throw err;
+        }
+        return sendJson(res, 200, { ok: true, provider, managed, emailService, providerLabel, sentTo: partnerName, expiresInSec: 300 });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/setup-confirm') {
+        const body = await readJsonBody(req);
+        const check = otpManager.verify('setup', body.code);
+        if (!check.ok || !check.extraData) {
+          return sendJson(res, 400, { error: check.error || 'Verification failed' });
+        }
+        const { provider, managed, emailService, secret, chatId, senderEmail, partnerName } = check.extraData;
+        const cleanProvider = provider === 'email' ? 'email' : 'telegram';
+        const isManaged = Boolean(managed);
+        const cleanEmailService = isManaged
+          ? 'managed'
+          : (['resend', 'brevo', 'smtp'].includes(emailService) ? emailService : 'resend');
+        const providerLabel = providerDisplayName(cleanProvider);
+        const savedPath = savePartnerSecret(dataDir, secret, cleanProvider, cleanEmailService, isManaged);
+        if (!dryRun && savedPath) {
+          lockPartnerKey(dataDir);
+        }
+        const nextCfg = {
+          ...stateCache.config,
+          setupCompleted: true,
+          partner: {
+            enabled: true,
+            managed: isManaged,
+            relayUrl: stateCache.config.partner ? String(stateCache.config.partner.relayUrl || '') : '',
+            provider: cleanProvider,
+            emailService: cleanEmailService,
+            partnerName,
+            chatId,
+            senderEmail: cleanProvider === 'email' && !isManaged ? (senderEmail || '') : '',
+            alertsEnabled: true,
+            emergencyUnlockAt: 0
+          }
+        };
+        persistConfig(nextCfg);
+        firePartnerAlert(
+          'setup_complete',
+          `[FocusGuard Activated]\n${providerLabel} Accountability Partner Lock is now active (${partnerName}).\nRemoving schedules/sites/channels, unlocking settings, or uninstalling FocusGuard now requires a 6-digit code sent here.`,
+          true
+        );
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/partner/disable') {
+        const oldPartner = stateCache.config.partner || {};
+        const oldProvider = oldPartner.provider === 'email' ? 'email' : 'telegram';
+        const oldManaged = Boolean(oldPartner.managed);
+        const oldEmailService = oldPartner.emailService || 'smtp';
+        const oldSecret = loadPartnerSecret(dataDir);
+        const oldChatId = oldPartner.chatId || '';
+        const oldSender = oldPartner.senderEmail || '';
+        const nextCfg = {
+          ...stateCache.config,
+          setupCompleted: true,
+          partner: {
+            enabled: false,
+            managed: false,
+            relayUrl: String(oldPartner.relayUrl || ''),
+            provider: 'password',
+            emailService: 'resend',
+            partnerName: '',
+            chatId: '',
+            senderEmail: '',
+            alertsEnabled: true,
+            emergencyUnlockAt: 0
+          }
+        };
+        persistConfig(nextCfg);
+        deletePartnerSecret(dataDir);
+        if (oldChatId && (oldSecret || (oldManaged && oldProvider === 'email'))) {
+          Promise.resolve(
+            sendViaProvider(
+              oldProvider,
+              oldSecret,
+              oldChatId,
+              '[FocusGuard Notice]\nAccountability Partner Lock was switched back to Master Password mode.',
+              {
+                managed: oldManaged,
+                kind: 'alert',
+                action: 'disabled',
+                partnerName: oldPartner.partnerName || 'Partner',
+                emailService: oldEmailService,
+                senderEmail: oldSender,
+                subject: 'FocusGuard Protection Mode Changed'
+              }
+            )
+          ).catch(() => {});
+        }
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/config') {
+        const body = await readJsonBody(req);
+        const nextCfg = validateConfigUpdate(body, stateCache.config);
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/shield/lock') {
+        const nextCfg = { ...stateCache.config, shieldLocked: true, extensionsUnlockUntil: 0 };
+        persistConfig(nextCfg);
+        if (!dryRun) {
+          applyBrowserPolicies({ shieldLocked: true, extensionsUnlocked: false });
+          hardenAclsAndService(dataDir);
+        }
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/shield/unlock-extensions') {
+        const nextCfg = {
+          ...stateCache.config,
+          extensionsUnlockUntil: nowFn() + EXTENSIONS_UNLOCK_MS
+        };
+        persistConfig(nextCfg);
+        if (!dryRun && nextCfg.shieldLocked) {
+          applyBrowserPolicies({ shieldLocked: true, extensionsUnlocked: true });
+        }
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/focus/stop') {
+        const nextCfg = {
+          ...stateCache.config,
+          quickFocusUntil: 0,
+          usageLockoutUntil: 0,
+          usageLockoutName: ''
+        };
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clock/clear') {
+        clockGuard.clearTamper();
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/change-password') {
+        const body = await readJsonBody(req);
+        const curOk = verifyMasterOrRecovery(String(body.currentPassword || ''));
+        if (!curOk) {
+          return sendJson(res, 401, { error: 'Current Master Password or Recovery Code is incorrect' });
+        }
+        const nextPass = String(body.newPassword || '');
+        if (nextPass.length < 8) {
+          return sendJson(res, 400, { error: 'New password must be at least 8 characters' });
+        }
+        const nextCfg = { ...stateCache.config, passwordHash: hashSecret(nextPass) };
+        persistConfig(nextCfg);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      return sendJson(res, 404, { error: 'Endpoint not found' });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Bad request' });
+    }
+  });
+
+  let timer = null;
+  async function start() {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+    // Self-heal browser policies and NTFS/SCM ACLs after updates or reboots.
+    if (!dryRun && stateCache.config.shieldLocked) {
+      applyBrowserPolicies({
+        shieldLocked: true,
+        extensionsUnlocked: Number(stateCache.config.extensionsUnlockUntil || 0) > nowFn()
+      });
+      hardenAclsAndService(dataDir);
+    }
+    await runTick();
+    if (!dryRun) {
+      timer = setInterval(() => {
+        reloadFromDisk();
+        runTick().catch(() => {});
+      }, 5000);
+      timer.unref();
+    }
+    return server;
+  }
+
+  function stop() {
+    if (timer) clearInterval(timer);
+    return new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  return { server, start, stop, enforcer, clockGuard, usageTracker };
+}
+
+if (require.main === module) {
+  const app = createServer();
+  app.start().then(() => {
+    const addr = app.server.address();
+    console.log(`FocusGuard daemon listening on http://127.0.0.1:${addr.port}`);
+  }).catch((err) => {
+    console.error('FocusGuard daemon failed to start:', err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { createServer, resolveYoutubeChannel };

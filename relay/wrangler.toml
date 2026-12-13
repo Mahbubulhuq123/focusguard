@@ -1,0 +1,23 @@
+name = "focusguard-otp-relay"
+main = "worker.js"
+compatibility_date = "2026-12-13"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+EMAIL_PROVIDER = "brevo"
+EMAIL_FROM_NAME = "FocusGuard"
+# Set EMAIL_FROM after verifying your sender in Brevo or Resend:
+# EMAIL_FROM = "noreply@yourdomain.com"
+# Optional: set TELEGRAM_BOT_USERNAME without '@' to avoid extra getMe calls:
+# TELEGRAM_BOT_USERNAME = "FocusGuardOTPBot"
+
+# Create a free KV namespace with: npx wrangler kv namespace create PAIRINGS
+# Then uncomment and paste your namespace id below:
+# [[kv_namespaces]]
+# binding = "PAIRINGS"
+# id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
