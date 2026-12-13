@@ -184,7 +184,7 @@ fun FocusGuardRoot(
                 if (info.updateAvailable) {
                     showStatus("Update available: ${info.latestVersion} (current v${info.currentVersion})!", false)
                 } else {
-                    showStatus("You are up to date (v${info.currentVersion}).", false)
+                    showStatus("", false)
                     upToDateMessage = "FocusGuard v${info.currentVersion} is already the latest version."
                 }
             }.onFailure {
@@ -210,7 +210,7 @@ fun FocusGuardRoot(
             updateInfo = latestInfo
             if (!latestInfo.updateAvailable) {
                 updateBusy = false
-                showStatus("You are up to date (v${latestInfo.currentVersion}).", false)
+                showStatus("", false)
                 upToDateMessage = "FocusGuard v${latestInfo.currentVersion} is already the latest version."
                 return@launch
             }
@@ -1279,10 +1279,10 @@ private fun ShieldTab(
     val context = LocalContext.current
 
     SectionCard("In-App Software Update (v${UpdateChecker.CURRENT_APP_VERSION})") {
-        val infoTxt = when {
-            updateInfo?.updateAvailable == true -> "New version ${updateInfo.latestVersion} available on GitHub! Updates in-app with no OTP."
-            updateInfo != null -> "Up to date (v${updateInfo.currentVersion}). You can check or reinstall anytime without OTP."
-            else -> "Always available in-app directly from GitHub Releases — no unlock or Partner OTP required."
+        val infoTxt = if (updateInfo?.updateAvailable == true) {
+            "New version ${updateInfo.latestVersion} available on GitHub! Updates in-app with no OTP."
+        } else {
+            "Checks GitHub Releases and installs updates in-app with no unlock or Partner OTP."
         }
         Text(infoTxt, color = FgMuted, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

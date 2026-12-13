@@ -1932,8 +1932,7 @@ namespace FocusGuardApp
                         }
                         else
                         {
-                            _lblUpdateInfo.Text = string.Format("You are up to date! FocusGuard v{0} is already the latest version.", curVer);
-                            ShowBanner(string.Format("You are up to date (v{0}).", curVer), false);
+                            ShowBanner("", false);
                             MessageBox.Show(this,
                                 string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
                                 "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1979,8 +1978,7 @@ namespace FocusGuardApp
                             if (_btnSelfUpdate != null) _btnSelfUpdate.Enabled = true;
                             if (_btnCheckUpdate != null) _btnCheckUpdate.Enabled = true;
                             _latestUpdateUrl = "";
-                            _lblUpdateInfo.Text = string.Format("You are up to date! FocusGuard v{0} is already the latest version.", curVer);
-                            ShowBanner(string.Format("You are up to date (v{0}).", curVer), false);
+                            ShowBanner("", false);
                             MessageBox.Show(this,
                                 string.Format("You are up to date!\n\nFocusGuard v{0} is already the latest version.", curVer),
                                 "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
