@@ -55,8 +55,18 @@ function Get-FocusGuardVersion([string]$RepoRoot) {
     return '1.0.0'
 }
 
+function Stop-FocusGuardAppAndWait {
+    Stop-Process -Name 'FocusGuardApp' -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 25; $i++) {
+        if (-not (Get-Process -Name 'FocusGuardApp' -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    Start-Sleep -Milliseconds 300
+}
+
 function Copy-FocusGuardRuntime([string]$RepoRoot, [string]$DataDir, [string]$NodeExe) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Stop-FocusGuardAppAndWait
 
     # Preserve existing extension/token.json during updates so browsers keep valid heartbeats.
     $tokenPath = Join-Path $DataDir 'extension\token.json'
@@ -66,9 +76,16 @@ function Copy-FocusGuardRuntime([string]$RepoRoot, [string]$DataDir, [string]$No
     }
 
     foreach ($sub in @('app', 'daemon', 'dashboard', 'extension', 'service')) {
+        $src  = Join-Path $RepoRoot $sub
         $dest = Join-Path $DataDir $sub
-        if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-        Copy-Item -Recurse -Force (Join-Path $RepoRoot $sub) $dest
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        $roboArgs = @($src, $dest, '/MIR', '/R:5', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+        if ($sub -eq 'extension') { $roboArgs += @('/XF', 'token.json') }
+        if ($sub -eq 'service')   { $roboArgs += @('/XF', 'node-path.txt') }
+        $rc = Invoke-Native 'robocopy.exe' $roboArgs
+        if ($rc -ge 8) {
+            throw "Failed to sync $sub directory into $dest (robocopy exit code $rc)."
+        }
     }
 
     if ($null -ne $savedToken) {

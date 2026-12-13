@@ -11,10 +11,8 @@ $LogFile = Join-Path $DataDir 'update.log'
 
 function Write-UpdateMsg([string]$Text, [string]$Color = 'Gray') {
     if ($Silent) {
-        try {
-            $ts = Get-Date -Format 'yyyy-MM-dd hh:mm:ss tt'
-            Add-Content -Path $LogFile -Value "[$ts] $Text" -Encoding UTF8
-        } catch { }
+        $ts = Get-Date -Format 'yyyy-MM-dd hh:mm:ss tt'
+        Write-Output "[$ts] $Text"
     } else {
         Write-Host $Text -ForegroundColor $Color
     }
@@ -140,14 +138,17 @@ try {
             Invoke-Native 'icacls.exe' @($_.FullName, '/reset', '/T', '/C') | Out-Null
         }
 
-        # Stop hardened SYSTEM service cleanly via a one-shot SYSTEM task stored in C:\Windows\Temp.
-        if ($svc -and $svc.Status -ne 'Stopped') {
+        # Restore hardened SYSTEM service DACL (and stop if running) via a one-shot SYSTEM task stored in C:\Windows\Temp.
+        if ($svc) {
             $repairCmd = 'C:\Windows\Temp\fg-repair-stop.cmd'
+            $repairDone = 'C:\Windows\Temp\fg-repair-stop.done'
+            if (Test-Path $repairDone) { Remove-Item -Force $repairDone -ErrorAction SilentlyContinue }
             @(
                 '@echo off',
                 'schtasks.exe /Change /TN FocusGuardWatchdog /DISABLE >nul 2>&1',
                 'sc.exe sdset FocusGuardService D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU) >nul 2>&1',
-                'sc.exe stop FocusGuardService >nul 2>&1'
+                'sc.exe stop FocusGuardService >nul 2>&1',
+                "echo ok > `"$repairDone`""
             ) | Set-Content -Path $repairCmd -Encoding ASCII
 
             try {
@@ -156,11 +157,12 @@ try {
                 for ($i = 0; $i -lt 20; $i++) {
                     Start-Sleep -Milliseconds 500
                     $cur = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
-                    if (-not $cur -or $cur.Status -eq 'Stopped') { break }
+                    if ((Test-Path $repairDone) -and (-not $cur -or $cur.Status -eq 'Stopped')) { break }
                 }
             } finally {
                 Invoke-Native 'schtasks.exe' @('/Delete', '/TN', 'FocusGuardRepairStop', '/F') | Out-Null
                 if (Test-Path $repairCmd) { Remove-Item -Force $repairCmd -ErrorAction SilentlyContinue }
+                if (Test-Path $repairDone) { Remove-Item -Force $repairDone -ErrorAction SilentlyContinue }
             }
         }
     }
@@ -218,6 +220,14 @@ try {
     }
 } catch {
     Write-UpdateMsg "UPDATE FAILED: $($_.Exception.Message)" 'Red'
+    # Best-effort service restart so a failed update never leaves FocusGuardService dead.
+    try {
+        $svcExe = Join-Path $DataDir 'service\FocusGuardService.exe'
+        $curSvc = Get-Service -Name 'FocusGuardService' -ErrorAction SilentlyContinue
+        if ($curSvc -and $curSvc.Status -eq 'Stopped' -and (Test-Path $svcExe)) {
+            Invoke-Native 'sc.exe' @('start', 'FocusGuardService') | Out-Null
+        }
+    } catch { }
     if (-not $Silent) {
         Write-Host ''
         Read-Host 'Press Enter to close'
