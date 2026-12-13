@@ -918,7 +918,7 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     heartbeatToken
   }), secretKey);
 
-  let fakeLatest = 'v1.2.2';
+  let fakeLatest = 'v1.3.0';
   let fakeHasAsset = true;
   const app = createServer({
     dataDir: tmpDir,
@@ -944,24 +944,24 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
     assert.equal(upToDate.pendingAsset, false);
     assert.equal(upToDate.recommendedMode, 'none');
 
-    fakeLatest = 'v1.3.0';
+    fakeLatest = 'v9.9.0';
     fakeHasAsset = true;
     const hasNew = await (await fetch(`${base}/api/maintenance/check-update`)).json();
     assert.equal(hasNew.ok, true);
     assert.equal(hasNew.updateAvailable, true);
     assert.equal(hasNew.pendingAsset, false);
     assert.equal(hasNew.recommendedMode, 'github');
-    assert.equal(hasNew.latestVersion, 'v1.3.0');
+    assert.equal(hasNew.latestVersion, 'v9.9.0');
 
     // Newer tag published on GitHub without Windows ZIP attached yet -> pendingAsset = true, no broken download
-    fakeLatest = 'v1.4.0';
+    fakeLatest = 'v9.9.1';
     fakeHasAsset = false;
     const pending = await (await fetch(`${base}/api/maintenance/check-update`)).json();
     assert.equal(pending.ok, true);
     assert.equal(pending.updateAvailable, false);
     assert.equal(pending.pendingAsset, true);
     assert.equal(pending.recommendedMode, 'none');
-    assert.equal(pending.latestVersion, 'v1.4.0');
+    assert.equal(pending.latestVersion, 'v9.9.1');
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

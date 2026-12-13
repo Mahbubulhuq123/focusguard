@@ -425,6 +425,22 @@ class ConfigRepository private constructor(context: Context) {
         save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels + clean)))
     }
 
+    fun addYoutubeWhitelistBatch(channels: List<String>): Int {
+        val cur = _config.value
+        val existingLower = cur.youtube.whitelistedChannels.map { it.lowercase() }.toMutableSet()
+        val toAdd = mutableListOf<String>()
+        for (raw in channels) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            if (existingLower.add(clean.lowercase())) {
+                toAdd.add(clean)
+            }
+        }
+        if (toAdd.isEmpty()) return 0
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels + toAdd)))
+        return toAdd.size
+    }
+
     fun addYoutubeBlocklist(channel: String) {
         val clean = channel.trim()
         require(clean.isNotEmpty()) { "Enter a YouTube channel name or @handle." }

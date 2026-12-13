@@ -3,8 +3,11 @@ package com.focusguard.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -68,13 +71,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.focusguard.app.core.AppCatalog
+import com.focusguard.app.core.InstalledApp
 import com.focusguard.app.core.PairStartResult
 import com.focusguard.app.core.PairStatusResult
 import com.focusguard.app.core.RelayClient
+import com.focusguard.app.core.ScannedChannel
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.SecurityManager
 import com.focusguard.app.core.UpdateChecker
 import com.focusguard.app.core.UpdateInfo
+import com.focusguard.app.core.YoutubeEducationFilter
 import com.focusguard.app.data.ConfigRepository
 import java.io.File
 import com.focusguard.app.model.ActiveMode
@@ -1020,9 +1027,54 @@ private fun BlockingTab(
     repo: ConfigRepository,
     onNotify: (String, Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var domainInput by remember { mutableStateOf("") }
-    var pkgInput by remember { mutableStateOf("") }
+    var appQuery by remember { mutableStateOf("") }
+    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var showBrowseApps by remember { mutableStateOf(false) }
     var ytInput by remember { mutableStateOf("") }
+    var ytFilter by remember { mutableStateOf("") }
+    var showAllWhitelisted by remember { mutableStateOf(false) }
+    var showYtScanner by remember { mutableStateOf(false) }
+    var importedChannels by remember { mutableStateOf<List<ScannedChannel>?>(null) }
+    var importedLabel by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        installedApps = withContext(Dispatchers.IO) {
+            AppCatalog.loadLaunchableApps(context)
+        }
+    }
+
+    val appLabelByPkg = remember(installedApps) {
+        installedApps.associate { it.packageName to it.label }
+    }
+    val blockedSet = remember(config.blockedPackages) { config.blockedPackages.toSet() }
+    val appSuggestions = remember(installedApps, appQuery, blockedSet) {
+        AppCatalog.filterSuggestions(installedApps, appQuery, blockedSet, limit = 8)
+    }
+
+    val importChannelsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Could not read selected file.")
+                    YoutubeEducationFilter.parseImportFile(text)
+                }
+            }
+            res.onSuccess { parsed ->
+                importedChannels = parsed.channels
+                importedLabel = parsed.sourceLabel
+                showYtScanner = true
+            }.onFailure { err ->
+                onNotify(err.message ?: "Could not import channels file.", true)
+            }
+        }
+    }
 
     SectionCard("Blocked Websites (${config.blockedDomains.size})") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1063,33 +1115,112 @@ private fun BlockingTab(
     SectionCard("Blocked Distracting Apps (${config.blockedPackages.size})") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = pkgInput,
-                onValueChange = { pkgInput = it },
-                label = { Text("Package (e.g. com.snapchat.android)") },
+                value = appQuery,
+                onValueChange = { appQuery = it },
+                label = { Text("App name (e.g. Instagram, TikTok, PUBG)") },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
             Button(
                 onClick = {
-                    runCatching { repo.addBlockedPackage(pkgInput) }
-                        .onSuccess { pkgInput = ""; onNotify("App blocked!", false) }
-                        .onFailure { onNotify(it.message ?: "Invalid package.", true) }
+                    val resolvedPkg = AppCatalog.resolveInputToPackage(appQuery, installedApps, blockedSet)
+                    if (resolvedPkg == null) {
+                        onNotify("No matching app found for \"$appQuery\". Try another name or browse apps.", true)
+                    } else {
+                        val displayName = appLabelByPkg[resolvedPkg] ?: resolvedPkg
+                        runCatching { repo.addBlockedPackage(resolvedPkg) }
+                            .onSuccess {
+                                appQuery = ""
+                                onNotify("Blocked $displayName!", false)
+                            }
+                            .onFailure { onNotify(it.message ?: "Could not add app.", true) }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
             ) {
                 Text("+ Add")
             }
         }
+
+        if (appQuery.isNotBlank()) {
+            if (appSuggestions.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(FgBg, RoundedCornerShape(8.dp))
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Matching installed apps (tap to block):", color = FgMuted, fontSize = 11.sp)
+                    appSuggestions.forEach { app ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(FgSurface, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    runCatching { repo.addBlockedPackage(app.packageName) }
+                                        .onSuccess {
+                                            appQuery = ""
+                                            onNotify("Blocked ${app.label}!", false)
+                                        }
+                                        .onFailure { onNotify(it.message ?: "Could not add app.", true) }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(app.label, color = FgText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(app.packageName, color = FgMuted, fontSize = 10.sp)
+                            }
+                            Text("+ Block", color = FgTeal, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else if (!appQuery.contains('.')) {
+                Text("No matching installed app found.", color = FgMuted, fontSize = 11.sp)
+            }
+        }
+
+        val browsableApps = remember(installedApps, blockedSet) {
+            installedApps.filter { it.packageName !in blockedSet }
+        }
+        if (browsableApps.isNotEmpty()) {
+            TextButton(onClick = { showBrowseApps = !showBrowseApps }) {
+                Text(
+                    if (showBrowseApps) "Hide Installed Apps" else "Browse Installed Apps (${browsableApps.size})",
+                    color = FgTeal,
+                    fontSize = 12.sp
+                )
+            }
+            if (showBrowseApps) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    browsableApps.take(40).forEach { app ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                runCatching { repo.addBlockedPackage(app.packageName) }
+                                    .onSuccess { onNotify("Blocked ${app.label}!", false) }
+                                    .onFailure { onNotify(it.message ?: "Error", true) }
+                            },
+                            label = { Text("+ ${app.label}", fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             config.blockedPackages.forEach { p ->
+                val display = appLabelByPkg[p] ?: p
                 FilterChip(
                     selected = false,
                     onClick = {
                         runCatching { repo.removeBlockedPackage(p) }
-                            .onSuccess { onNotify("Removed $p.", false) }
+                            .onSuccess { onNotify("Removed $display.", false) }
                             .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
                     },
-                    label = { Text("$p  ×", fontSize = 11.sp) }
+                    label = { Text("$display  ×", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(labelColor = if (unlocked) FgText else FgMuted)
                 )
             }
         }
@@ -1116,10 +1247,38 @@ private fun BlockingTab(
                 }
             )
         }
+
+        Text(
+            "Auto-scan your subscribed YouTube channels and filter educational channels in 1 click (or import your PC FocusGuard backup JSON / Google Takeout CSV):",
+            color = FgMuted,
+            fontSize = 12.sp
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    importedChannels = null
+                    importedLabel = ""
+                    showYtScanner = true
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                modifier = Modifier.weight(1.25f)
+            ) {
+                Text("Scan YouTube Subs", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    importChannelsLauncher.launch(arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/*", "*/*"))
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Import JSON/CSV", color = FgTeal, fontSize = 12.sp)
+            }
+        }
+
         OutlinedTextField(
             value = ytInput,
             onValueChange = { ytInput = it },
-            label = { Text("Channel name or @handle (e.g. 3Blue1Brown)") },
+            label = { Text("Or add manually (channel name or @handle)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1148,8 +1307,23 @@ private fun BlockingTab(
             }
         }
         Text("Approved Educational Channels (${config.youtube.whitelistedChannels.size}):", color = FgMuted, fontSize = 12.sp)
+        if (config.youtube.whitelistedChannels.size > 12) {
+            OutlinedTextField(
+                value = ytFilter,
+                onValueChange = { ytFilter = it },
+                label = { Text("Filter whitelisted channels...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        val filteredWhite = remember(config.youtube.whitelistedChannels, ytFilter) {
+            val q = ytFilter.trim().lowercase()
+            if (q.isEmpty()) config.youtube.whitelistedChannels
+            else config.youtube.whitelistedChannels.filter { it.lowercase().contains(q) }
+        }
+        val displayedWhite = if (showAllWhitelisted || ytFilter.isNotBlank()) filteredWhite else filteredWhite.take(25)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            config.youtube.whitelistedChannels.forEach { ch ->
+            displayedWhite.forEach { ch ->
                 FilterChip(
                     selected = true,
                     onClick = {
@@ -1158,6 +1332,15 @@ private fun BlockingTab(
                             .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
                     },
                     label = { Text("$ch  ×", fontSize = 11.sp) }
+                )
+            }
+        }
+        if (filteredWhite.size > 25 && ytFilter.isBlank()) {
+            TextButton(onClick = { showAllWhitelisted = !showAllWhitelisted }) {
+                Text(
+                    if (showAllWhitelisted) "Show Less" else "Show All (${filteredWhite.size} channels)",
+                    color = FgTeal,
+                    fontSize = 12.sp
                 )
             }
         }
@@ -1177,6 +1360,29 @@ private fun BlockingTab(
                 }
             }
         }
+    }
+
+    if (showYtScanner) {
+        YoutubeScanDialog(
+            initialChannels = importedChannels,
+            initialSourceLabel = importedLabel,
+            onDismiss = {
+                showYtScanner = false
+                importedChannels = null
+                importedLabel = ""
+            },
+            onAddSelected = { names ->
+                val added = repo.addYoutubeWhitelistBatch(names)
+                showYtScanner = false
+                importedChannels = null
+                importedLabel = ""
+                onNotify(
+                    if (added > 0) "Added $added educational YouTube channels to whitelist!"
+                    else "All selected channels are already in your whitelist.",
+                    false
+                )
+            }
+        )
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "focusguard",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "license": "MIT",
   "description": "Zero-dependency Windows study/work website blocker, Lock Me Out-style lockouts, YouTube Educational-Only Mode, and Zero-Setup Accountability Partner protection.",
   "scripts": {

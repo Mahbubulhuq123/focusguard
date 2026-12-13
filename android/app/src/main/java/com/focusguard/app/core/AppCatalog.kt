@@ -1,0 +1,157 @@
+package com.focusguard.app.core
+
+import android.content.Context
+import android.content.Intent
+import java.util.Locale
+
+data class InstalledApp(
+    val label: String,
+    val packageName: String
+)
+
+object AppCatalog {
+
+    private const val SELF_PACKAGE = "com.focusguard.app"
+
+    fun loadLaunchableApps(context: Context): List<InstalledApp> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        val seen = LinkedHashMap<String, InstalledApp>()
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName?.trim() ?: continue
+            if (pkg.isEmpty() || pkg == context.packageName || pkg == SELF_PACKAGE) continue
+            if (seen.containsKey(pkg)) continue
+            val label = runCatching { ri.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty()
+            seen[pkg] = InstalledApp(
+                label = label.ifEmpty { pkg },
+                packageName = pkg
+            )
+        }
+        return seen.values.sortedBy { it.label.lowercase(Locale.US) }
+    }
+
+    fun filterSuggestions(
+        apps: List<InstalledApp>,
+        query: String,
+        alreadyBlocked: Set<String> = emptySet(),
+        limit: Int = 8
+    ): List<InstalledApp> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return emptyList()
+        val qCompact = normalizeCompact(q)
+
+        val scored = mutableListOf<Pair<Int, InstalledApp>>()
+        for (app in apps) {
+            if (app.packageName == SELF_PACKAGE || app.packageName in alreadyBlocked) continue
+            val rank = matchRank(app, q, qCompact)
+            if (rank != null) {
+                scored.add(rank to app)
+            }
+        }
+        return scored
+            .sortedWith(compareBy<Pair<Int, InstalledApp>>({ it.first }, { it.second.label.lowercase(Locale.US) }))
+            .take(limit)
+            .map { it.second }
+    }
+
+    fun resolveInputToPackage(
+        input: String,
+        apps: List<InstalledApp>,
+        alreadyBlocked: Set<String> = emptySet()
+    ): String? {
+        val clean = input.trim()
+        if (clean.isEmpty()) return null
+
+        // 1. Exact display name match (case-insensitive)
+        val exactLabel = apps.firstOrNull {
+            it.packageName != SELF_PACKAGE &&
+                it.packageName !in alreadyBlocked &&
+                it.label.equals(clean, ignoreCase = true)
+        }
+        if (exactLabel != null) return exactLabel.packageName
+
+        // 2. Raw package name entered directly (e.g. com.snapchat.android)
+        if (clean.contains('.') && !clean.contains(' ') && clean.length >= 4) {
+            return clean
+        }
+
+        // 3. Top autocomplete match by partial or similar app name
+        return filterSuggestions(apps, clean, alreadyBlocked, limit = 1).firstOrNull()?.packageName
+    }
+
+    private fun matchRank(app: InstalledApp, q: String, qCompact: String): Int? {
+        val labelLower = app.label.lowercase(Locale.US)
+        val labelCompact = normalizeCompact(labelLower)
+        val pkgLower = app.packageName.lowercase(Locale.US)
+        val pkgCompact = normalizeCompact(pkgLower)
+        val words = labelLower.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+
+        if (labelLower.startsWith(q)) return 0
+        if (words.any { it.startsWith(q) }) return 1
+        if (labelLower.contains(q) || (qCompact.length >= 2 && labelCompact.contains(qCompact))) return 2
+        if (pkgLower.contains(q) || (qCompact.length >= 2 && pkgCompact.contains(qCompact))) return 3
+
+        // Acronym / initials match (e.g. "yt" -> "YouTube", "fb" -> "Facebook", "wa" -> "WhatsApp")
+        if (qCompact.length in 2..5) {
+            val acronym = buildString {
+                for (w in words) append(w[0])
+            }
+            val camelAcronym = buildString {
+                app.label.forEachIndexed { idx, ch ->
+                    if (ch.isLetter() && (idx == 0 || ch.isUpperCase() || !app.label[idx - 1].isLetterOrDigit())) {
+                        append(ch.lowercaseChar())
+                    }
+                }
+            }
+            if ((acronym.length >= 2 && acronym.startsWith(qCompact)) ||
+                (camelAcronym.length >= 2 && camelAcronym.startsWith(qCompact))
+            ) {
+                return 4
+            }
+            // Common single-word 2-letter shortcuts (fb -> facebook, yt -> youtube, ig -> instagram)
+            if (qCompact == "fb" && labelCompact.startsWith("facebook")) return 4
+            if (qCompact == "ig" && labelCompact.startsWith("instagram")) return 4
+            if (qCompact == "yt" && labelCompact.startsWith("youtube")) return 4
+            if (qCompact == "wa" && labelCompact.startsWith("whatsapp")) return 4
+            if (qCompact == "tt" && labelCompact.startsWith("tiktok")) return 4
+        }
+
+        // Typo similarity: Levenshtein distance <= 1 for queries >= 4 chars (e.g. "instgram" -> "Instagram")
+        if (qCompact.length >= 4) {
+            if (isWithinOneEdit(qCompact, labelCompact)) return 4
+            for (w in words) {
+                if (w.length >= 4 && isWithinOneEdit(qCompact, w)) return 4
+            }
+        }
+        return null
+    }
+
+    private fun normalizeCompact(s: String): String =
+        s.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+    private fun isWithinOneEdit(a: String, b: String): Boolean {
+        val lenDiff = kotlin.math.abs(a.length - b.length)
+        if (lenDiff > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++
+                j++
+            } else {
+                edits++
+                if (edits > 1) return false
+                if (a.length > b.length) i++
+                else if (b.length > a.length) j++
+                else {
+                    i++
+                    j++
+                }
+            }
+        }
+        if (i < a.length || j < b.length) edits++
+        return edits <= 1
+    }
+}
