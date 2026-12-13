@@ -19,7 +19,7 @@ data class UpdateInfo(
 
 object UpdateChecker {
 
-    const val CURRENT_APP_VERSION = "1.3.1"
+    const val CURRENT_APP_VERSION = "1.3.2"
     const val DEFAULT_GITHUB_REPO = "Mahbubulhuq123/focusguard"
     private const val TIMEOUT_MS = 12_000
 

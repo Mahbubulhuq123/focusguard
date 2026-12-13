@@ -1,13 +1,7 @@
 package com.focusguard.app.ui
 
-import android.annotation.SuppressLint
-import android.os.Handler
-import android.os.Looper
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -25,7 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,9 +34,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,11 +47,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.focusguard.app.core.ScannedChannel
 import com.focusguard.app.core.YoutubeEducationFilter
+import com.focusguard.app.core.YoutubeScanSession
 import com.focusguard.app.ui.theme.FgAmber
 import com.focusguard.app.ui.theme.FgBg
 import com.focusguard.app.ui.theme.FgBorder
@@ -67,36 +62,12 @@ import com.focusguard.app.ui.theme.FgText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
+private const val YOUTUBE_PKG = "com.google.android.youtube"
 private const val YOUTUBE_SUBS_URL = "https://www.youtube.com/feed/channels"
-private const val DESKTOP_CHROME_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-private class YoutubeScannerJsBridge(
-    private val onProgress: (Int) -> Unit,
-    private val onComplete: (String) -> Unit,
-    private val onError: (String) -> Unit
-) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    @JavascriptInterface
-    fun onScanProgress(count: Int) {
-        mainHandler.post { onProgress(count) }
-    }
-
-    @JavascriptInterface
-    fun onScanComplete(json: String) {
-        mainHandler.post { onComplete(json) }
-    }
-
-    @JavascriptInterface
-    fun onScanError(message: String) {
-        mainHandler.post { onError(message) }
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YoutubeScanDialog(
     initialChannels: List<ScannedChannel>? = null,
@@ -106,6 +77,9 @@ fun YoutubeScanDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val isScanning by YoutubeScanSession.isScanning.collectAsState()
+    val capturedNames by YoutubeScanSession.capturedChannels.collectAsState()
 
     var scannedChannels by remember(initialChannels) { mutableStateOf(initialChannels) }
     var sourceLabel by remember(initialSourceLabel) { mutableStateOf(initialSourceLabel) }
@@ -118,12 +92,9 @@ fun YoutubeScanDialog(
                 ?: emptySet()
         )
     }
-    var scanning by remember { mutableStateOf(false) }
-    var progressCount by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf("") }
     var filterText by remember { mutableStateOf("") }
     var showOnlyEdu by remember { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -139,6 +110,7 @@ fun YoutubeScanDialog(
                 }
             }
             res.onSuccess { parsed ->
+                YoutubeScanSession.stop()
                 sourceLabel = parsed.sourceLabel
                 scannedChannels = parsed.channels
                 selectedKeys = parsed.channels.filter { it.isEducational }.map { channelKey(it) }.toSet()
@@ -148,19 +120,11 @@ fun YoutubeScanDialog(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                webViewRef?.stopLoading()
-                webViewRef?.removeJavascriptInterface("FocusGuardScanner")
-                webViewRef?.destroy()
-                webViewRef = null
-            }
-        }
-    }
-
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            YoutubeScanSession.stop()
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -174,8 +138,8 @@ fun YoutubeScanDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -193,7 +157,10 @@ fun YoutubeScanDialog(
                             Text("Source: $sourceLabel", color = FgMuted, fontSize = 11.sp)
                         }
                     }
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = {
+                        YoutubeScanSession.stop()
+                        onDismiss()
+                    }) {
                         Text("Close", color = FgMuted)
                     }
                 }
@@ -206,92 +173,172 @@ fun YoutubeScanDialog(
 
                 val list = scannedChannels
                 if (list == null) {
-                    Text(
-                        "Sign in to your YouTube account below (session stays 100% local on your phone). Once your channels appear, tap Scan Now.",
-                        color = FgMuted,
-                        fontSize = 12.sp
-                    )
-
-                    AndroidView(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.userAgentString = DESKTOP_CHROME_UA
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
-                                webViewClient = WebViewClient()
-                                webChromeClient = WebChromeClient()
-                                val bridge = YoutubeScannerJsBridge(
-                                    onProgress = { cnt -> progressCount = cnt },
-                                    onComplete = { rawJson ->
-                                        scanning = false
-                                        runCatching { YoutubeEducationFilter.parseScannedChannelsJson(rawJson) }
-                                            .onSuccess { parsed ->
-                                                if (parsed.isEmpty()) {
-                                                    errorMsg = "No subscribed channels found. Sign in and reload YouTube Subscriptions."
-                                                } else {
-                                                    sourceLabel = "YouTube Account Scan"
-                                                    scannedChannels = parsed
-                                                    selectedKeys = parsed.filter { it.isEducational }.map { channelKey(it) }.toSet()
-                                                }
-                                            }
-                                            .onFailure { err ->
-                                                errorMsg = err.message ?: "Failed to parse scanned channels."
-                                            }
-                                    },
-                                    onError = { msg ->
-                                        scanning = false
-                                        errorMsg = msg
-                                    }
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val accOk = PermissionHelper.isAccessibilityEnabled(context)
+
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = FgSurface),
+                            border = BorderStroke(1.dp, FgBorder),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    "1. Scan from Official YouTube App (No Sign-In Needed)",
+                                    color = FgText,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
                                 )
-                                addJavascriptInterface(bridge, "FocusGuardScanner")
-                                loadUrl(YOUTUBE_SUBS_URL)
-                                webViewRef = this
+                                Text(
+                                    "Uses your already signed-in YouTube app — no Google password or WebView login required:\n" +
+                                        "• Tap \"Open YouTube App & Start Scan\" below.\n" +
+                                        "• In YouTube, open Subscriptions → All (if not opened automatically) and scroll slowly through your channels.\n" +
+                                        "• Switch back to FocusGuard and tap \"Finish & Auto-Filter\".",
+                                    color = FgMuted,
+                                    fontSize = 12.sp
+                                )
+
+                                if (!accOk) {
+                                    Text(
+                                        "Enable FocusGuard Accessibility Service first so FocusGuard can read your scrolled Subscriptions list.",
+                                        color = FgAmber,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    OutlinedButton(
+                                        onClick = { PermissionHelper.openAccessibilitySettings(context) },
+                                        border = BorderStroke(1.dp, FgAmber),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Enable Accessibility Service", color = FgAmber)
+                                    }
+                                }
+
+                                if (isScanning || capturedNames.isNotEmpty()) {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = FgBg),
+                                        border = BorderStroke(1.dp, FgTeal),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                "Captured ${capturedNames.size} subscribed channels",
+                                                color = FgTeal,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                            Text(
+                                                if (isScanning) "Scan is active — switch to YouTube and scroll your All Subscriptions list, then return here."
+                                                else "Ready to filter educational channels.",
+                                                color = FgMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    enabled = accOk,
+                                    onClick = {
+                                        errorMsg = ""
+                                        YoutubeScanSession.start()
+                                        val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse(YOUTUBE_SUBS_URL)).apply {
+                                            setPackage(YOUTUBE_PKG)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        val launched = runCatching {
+                                            context.startActivity(deepLink)
+                                            true
+                                        }.getOrDefault(false)
+                                        if (!launched) {
+                                            val fallback = context.packageManager.getLaunchIntentForPackage(YOUTUBE_PKG)
+                                            if (fallback != null) {
+                                                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                context.startActivity(fallback)
+                                            } else {
+                                                YoutubeScanSession.stop()
+                                                errorMsg = "YouTube app not found on this phone. Use Import JSON / CSV below."
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (isScanning) "Re-Open YouTube App (Keep Scanning)" else "Open YouTube App & Start Scan",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+
+                                if (capturedNames.isNotEmpty()) {
+                                    Button(
+                                        onClick = {
+                                            YoutubeScanSession.stop()
+                                            val classified = capturedNames
+                                                .map { YoutubeEducationFilter.classifyChannel("", "", it, "") }
+                                                .sortedWith(
+                                                    compareByDescending<ScannedChannel> { it.isEducational }
+                                                        .thenBy { it.name.lowercase(Locale.US) }
+                                                )
+                                            sourceLabel = "Official YouTube App Scan"
+                                            scannedChannels = classified
+                                            selectedKeys = classified.filter { it.isEducational }.map { channelKey(it) }.toSet()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = FgAmber, contentColor = FgBg),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            "Finish & Auto-Filter (${capturedNames.size} Channels)",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
-                    )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            enabled = !scanning,
-                            onClick = {
-                                val wv = webViewRef ?: return@Button
-                                errorMsg = ""
-                                scanning = true
-                                progressCount = 0
-                                wv.evaluateJavascript(YoutubeEducationFilter.WEBVIEW_SCAN_JS, null)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
-                            modifier = Modifier.weight(1.4f)
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = FgSurface),
+                            border = BorderStroke(1.dp, FgBorder),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                if (scanning) {
-                                    if (progressCount > 0) "Scanning ($progressCount)..." else "Scanning..."
-                                } else {
-                                    "Scan Subscriptions Now"
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
-                            )
-                        }
-                        OutlinedButton(
-                            enabled = !scanning,
-                            onClick = {
-                                importLauncher.launch(arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/*", "*/*"))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Import JSON/CSV", color = FgTeal, fontSize = 12.sp)
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "2. Or Import PC FocusGuard Backup / Takeout CSV",
+                                    color = FgText,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    "Already have your educational channels on Windows FocusGuard? Export Backup (.json) from PC or download subscriptions.csv from Google Takeout, then import it here in 1 tap.",
+                                    color = FgMuted,
+                                    fontSize = 12.sp
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        importLauncher.launch(arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/*", "*/*"))
+                                    },
+                                    border = BorderStroke(1.dp, FgTeal),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Import JSON / CSV File", color = FgTeal, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -339,13 +386,13 @@ fun YoutubeScanDialog(
                     }
 
                     val visible = remember(list, filterText, showOnlyEdu) {
-                        val q = filterText.trim().lowercase()
+                        val q = filterText.trim().lowercase(Locale.US)
                         list.filter { ch ->
                             (!showOnlyEdu || ch.isEducational) &&
                                 (q.isEmpty() ||
-                                    ch.name.lowercase().contains(q) ||
-                                    ch.handle.lowercase().contains(q) ||
-                                    ch.description.lowercase().contains(q))
+                                    ch.name.lowercase(Locale.US).contains(q) ||
+                                    ch.handle.lowercase(Locale.US).contains(q) ||
+                                    ch.description.lowercase(Locale.US).contains(q))
                         }
                     }
 
@@ -402,6 +449,7 @@ fun YoutubeScanDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
+                                YoutubeScanSession.clear()
                                 scannedChannels = null
                                 errorMsg = ""
                             },
@@ -416,6 +464,7 @@ fun YoutubeScanDialog(
                                     .filter { channelKey(it) in selectedKeys }
                                     .map { it.name.ifBlank { it.handle } }
                                     .filter { it.isNotBlank() }
+                                YoutubeScanSession.clear()
                                 onAddSelected(chosenNames)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
@@ -431,4 +480,4 @@ fun YoutubeScanDialog(
 }
 
 private fun channelKey(ch: ScannedChannel): String =
-    ch.id.ifBlank { ch.handle.ifBlank { ch.name } }.lowercase()
+    ch.id.ifBlank { ch.handle.ifBlank { ch.name } }.lowercase(Locale.US)

@@ -87,7 +87,7 @@ jobs:
       - name: Prepare and verify universal Android APK (all 4 ABIs)
         run: |
           mkdir -p dist
-          VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts)
           APK="dist/FocusGuard-Android-v${VERSION}-universal.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK"
           for abi in arm64-v8a armeabi-v7a x86 x86_64; do

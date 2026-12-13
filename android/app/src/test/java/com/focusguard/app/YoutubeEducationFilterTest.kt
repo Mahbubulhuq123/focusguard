@@ -1,6 +1,8 @@
 package com.focusguard.app
 
+import com.focusguard.app.core.AccessibilityNodeSnapshot
 import com.focusguard.app.core.YoutubeEducationFilter
+import com.focusguard.app.core.YoutubeScanSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,5 +66,40 @@ class YoutubeEducationFilterTest {
         assertEquals("Khan Academy, Math & Science", csvRes.channels[0].name)
         assertTrue(csvRes.channels[0].isEducational)
         assertFalse(csvRes.channels[1].isEducational)
+    }
+
+    @Test
+    fun extractChannelsFromAccessibilityNodesCapturesChannelsAndFiltersUiNoise() {
+        val nodes = listOf(
+            AccessibilityNodeSnapshot("", "All subscriptions", "", false),
+            AccessibilityNodeSnapshot("", "Most relevant", "", false),
+            AccessibilityNodeSnapshot("", "Home", "", false),
+            AccessibilityNodeSnapshot("", "Shorts", "", false),
+            AccessibilityNodeSnapshot("com.google.android.youtube:id/channel_title", "3Blue1Brown", "", true),
+            AccessibilityNodeSnapshot("", "Subscribed", "", true),
+            AccessibilityNodeSnapshot("", "1.2M subscribers", "", true),
+            AccessibilityNodeSnapshot("", "12:34", "", true),
+            AccessibilityNodeSnapshot("", "", "10 Minute School, new content available", false),
+            AccessibilityNodeSnapshot("", "Apna College", "", true),
+            AccessibilityNodeSnapshot("", "Notification settings", "", true),
+            AccessibilityNodeSnapshot("com.google.android.youtube:id/channel_title", "3blue1brown", "", true)
+        )
+        val extracted = YoutubeEducationFilter.extractChannelsFromAccessibilityNodes(nodes)
+        assertEquals(listOf("3Blue1Brown", "10 Minute School", "Apna College"), extracted)
+    }
+
+    @Test
+    fun youtubeScanSessionDeduplicatesAndExpiresCleanly() {
+        val t0 = 1_700_000_000_000L
+        YoutubeScanSession.start(t0)
+        assertTrue(YoutubeScanSession.isActive(t0 + 1000L))
+        assertEquals(2, YoutubeScanSession.recordCaptured(listOf("3Blue1Brown", "10 Minute School", "3blue1brown")))
+        assertEquals(1, YoutubeScanSession.recordCaptured(listOf("Apna College", "10 Minute School")))
+        assertEquals(listOf("3Blue1Brown", "10 Minute School", "Apna College"), YoutubeScanSession.capturedChannels.value)
+
+        // Expires after 5 minutes
+        assertFalse(YoutubeScanSession.isActive(t0 + 6 * 60_000L))
+        YoutubeScanSession.clear()
+        assertTrue(YoutubeScanSession.capturedChannels.value.isEmpty())
     }
 }

@@ -2,11 +2,17 @@ package com.focusguard.app.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+import com.focusguard.app.core.AccessibilityNodeSnapshot
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.YoutubeDecision
+import com.focusguard.app.core.YoutubeEducationFilter
+import com.focusguard.app.core.YoutubeScanSession
 import com.focusguard.app.data.ConfigRepository
 import com.focusguard.app.ui.BlockedActivity
 import com.focusguard.app.ui.MainActivity
@@ -47,6 +53,8 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private var lastCheckMs = 0L
     private var lastTamperAlertMs = 0L
+    private var lastScanToastMs = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -54,7 +62,9 @@ class FocusAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val now = System.currentTimeMillis()
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - lastCheckMs < THROTTLE_MS) {
+        val scanningYt = pkg == YOUTUBE_PKG && YoutubeScanSession.isActive(now)
+        val throttle = if (scanningYt) 200L else THROTTLE_MS
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - lastCheckMs < throttle) {
             return
         }
         lastCheckMs = now
@@ -86,6 +96,28 @@ class FocusAccessibilityService : AccessibilityService() {
                 }
                 startActivity(unlockIntent)
                 return
+            }
+        }
+
+        // 1b. Zero-Sign-In Official YouTube App Subscription Scanner (works during Free Time & Focus Time)
+        if (scanningYt) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val snapshots = mutableListOf<AccessibilityNodeSnapshot>()
+                collectYoutubeScanSnapshots(root, snapshots, maxNodes = 200)
+                val found = YoutubeEducationFilter.extractChannelsFromAccessibilityNodes(snapshots)
+                val newlyAdded = YoutubeScanSession.recordCaptured(found)
+                if (newlyAdded > 0 && now - lastScanToastMs > 3500L) {
+                    lastScanToastMs = now
+                    val total = YoutubeScanSession.capturedChannels.value.size
+                    mainHandler.post {
+                        Toast.makeText(
+                            applicationContext,
+                            "FocusGuard: $total YouTube channels scanned...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
         }
 
@@ -216,6 +248,53 @@ class FocusAccessibilityService : AccessibilityService() {
             cur.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
             for (i in 0 until cur.childCount) {
                 cur.getChild(i)?.let { stack.add(it) }
+            }
+        }
+    }
+
+    private fun collectYoutubeScanSnapshots(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<AccessibilityNodeSnapshot>,
+        maxNodes: Int
+    ) {
+        if (node == null) return
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Boolean>>()
+        queue.add(node to false)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val (cur, inRow) = queue.removeFirst()
+            visited++
+            val viewId = cur.viewIdResourceName?.trim() ?: ""
+            val txt = cur.text?.toString()?.trim() ?: ""
+            val desc = cur.contentDescription?.toString()?.trim() ?: ""
+            if (txt.isNotEmpty() || desc.isNotEmpty() || viewId.isNotEmpty()) {
+                out.add(AccessibilityNodeSnapshot(viewId, txt, desc, inRow))
+            }
+
+            // Detect if this container holds a Subscribe / Notification / Channel cue for its children
+            var childInRow = inRow
+            val childCount = cur.childCount
+            if (!childInRow && childCount in 2..8) {
+                for (i in 0 until childCount) {
+                    val ch = cur.getChild(i) ?: continue
+                    val cId = ch.viewIdResourceName?.lowercase() ?: ""
+                    val cTxt = ch.text?.toString()?.lowercase() ?: ""
+                    val cDesc = ch.contentDescription?.toString()?.lowercase() ?: ""
+                    if (cId.contains("subscribe") ||
+                        cId.contains("notification") ||
+                        cId.contains("channel_avatar") ||
+                        cTxt == "subscribed" ||
+                        cDesc.contains("notification") ||
+                        cDesc.contains("subscribed") ||
+                        cDesc.contains("unsubscribe")
+                    ) {
+                        childInRow = true
+                        break
+                    }
+                }
+            }
+            for (i in 0 until childCount) {
+                cur.getChild(i)?.let { queue.add(it to childInRow) }
             }
         }
     }

@@ -1,5 +1,8 @@
 package com.focusguard.app.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -17,6 +20,86 @@ data class ImportChannelsResult(
     val sourceLabel: String,
     val channels: List<ScannedChannel>
 )
+
+data class AccessibilityNodeSnapshot(
+    val viewId: String,
+    val text: String,
+    val contentDesc: String,
+    val isChannelRowContext: Boolean = false
+)
+
+object YoutubeScanSession {
+    private const val SESSION_TTL_MS = 5 * 60_000L
+
+    private val lock = Any()
+    private var expiresAtMs: Long = 0L
+    private val capturedOrdered = mutableListOf<String>()
+    private val capturedLower = hashSetOf<String>()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _capturedChannels = MutableStateFlow<List<String>>(emptyList())
+    val capturedChannels: StateFlow<List<String>> = _capturedChannels.asStateFlow()
+
+    fun start(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            capturedOrdered.clear()
+            capturedLower.clear()
+            expiresAtMs = nowMs + SESSION_TTL_MS
+            _capturedChannels.value = emptyList()
+            _isScanning.value = true
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            expiresAtMs = 0L
+            _isScanning.value = false
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            capturedOrdered.clear()
+            capturedLower.clear()
+            expiresAtMs = 0L
+            _capturedChannels.value = emptyList()
+            _isScanning.value = false
+        }
+    }
+
+    fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(lock) {
+            if (!_isScanning.value) return false
+            if (nowMs >= expiresAtMs) {
+                _isScanning.value = false
+                return false
+            }
+            return true
+        }
+    }
+
+    fun recordCaptured(names: List<String>): Int {
+        if (names.isEmpty()) return 0
+        synchronized(lock) {
+            var added = 0
+            for (raw in names) {
+                val clean = raw.trim()
+                if (clean.isEmpty()) continue
+                val key = clean.lowercase(Locale.US)
+                if (capturedLower.add(key)) {
+                    capturedOrdered.add(clean)
+                    added++
+                }
+            }
+            if (added > 0) {
+                _capturedChannels.value = capturedOrdered.toList()
+            }
+            return added
+        }
+    }
+}
 
 object YoutubeEducationFilter {
 
@@ -52,6 +135,107 @@ object YoutubeEducationFilter {
         "entertainment", "shorts", "tiktok", "celebrity", "gossip", "football", "cricket",
         "highlights", "wwe", "anime", "cartoon", "asmr", "mukbang", "food review", "troll"
     )
+
+    private val YOUTUBE_UI_STOPWORDS = setOf(
+        "home", "shorts", "subscriptions", "you", "library", "create", "notifications", "search",
+        "cast", "account", "all", "today", "videos", "continue watching", "unwatched", "live",
+        "posts", "manage", "most relevant", "new activity", "a-z", "a–z", "settings", "navigate up",
+        "more options", "filter", "sort", "cancel", "done", "ok", "subscribed", "unsubscribe",
+        "subscribe", "personalized", "none", "notification settings", "back", "close", "share",
+        "download", "save", "report", "all subscriptions", "channels", "explore", "trending",
+        "music", "gaming", "news", "movies", "youtube", "more", "action menu", "play", "pause",
+        "history", "playlists", "watch later", "liked videos", "your videos", "downloads"
+    )
+
+    private val CHANNEL_VIEW_ID_HINTS = listOf(
+        "channel_title", "channel_name", "author", "channel_list_item"
+    )
+
+    private val DURATION_RE = Regex("^\\d+:\\d{2}(?::\\d{2})?$")
+    private val NOISE_META_RE = Regex(
+        "(?:\\bsubscribers?\\b|\\bviews?\\b|\\bvideos?\\b|\\bago\\b|\\bwatching\\b|\\blive now\\b|\\bnew video|\\bnotification|\\bmembers? only)",
+        RegexOption.IGNORE_CASE
+    )
+    private val PURE_NUM_SYM_RE = Regex("^[\\d.,\\s•·|/+%-]+$")
+    private val DESC_STATUS_SUFFIX_RE = Regex(
+        ",\\s*(?:new content available|has new content|subscribed|live|verified|channel|notification.*|unsubscribe.*)$",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUB_DESC_CUE_RE = Regex(
+        ",\\s*(?:new content available|has new content|subscribed)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractChannelsFromAccessibilityNodes(nodes: List<AccessibilityNodeSnapshot>): List<String> {
+        if (nodes.isEmpty()) return emptyList()
+
+        val looksLikeAllSubsScreen = nodes.any { n ->
+            val combined = "${n.text} ${n.contentDesc}".lowercase(Locale.US)
+            combined.contains("most relevant") ||
+                combined.contains("new activity") ||
+                combined.contains("all subscriptions") ||
+                combined.contains("notification settings") ||
+                combined == "a-z" ||
+                combined == "a–z" ||
+                combined.contains("unsubscribe")
+        }
+
+        val out = mutableListOf<String>()
+        val seen = hashSetOf<String>()
+
+        fun emit(raw: String) {
+            val cleaned = cleanAccessibilityChannelName(raw) ?: return
+            if (seen.add(cleaned.lowercase(Locale.US))) {
+                out.add(cleaned)
+            }
+        }
+
+        // Pass 1: High-confidence viewIds, subscription avatar descriptions, and row-context items
+        for (n in nodes) {
+            val lowerId = n.viewId.lowercase(Locale.US)
+            if (CHANNEL_VIEW_ID_HINTS.any { lowerId.contains(it) }) {
+                if (n.text.isNotBlank()) emit(n.text)
+                else if (n.contentDesc.isNotBlank()) emit(n.contentDesc)
+                continue
+            }
+            if (n.contentDesc.isNotBlank() && SUB_DESC_CUE_RE.containsMatchIn(n.contentDesc)) {
+                emit(n.contentDesc)
+                continue
+            }
+            if (n.isChannelRowContext) {
+                if (n.text.isNotBlank()) emit(n.text)
+                else if (n.contentDesc.isNotBlank()) emit(n.contentDesc)
+            }
+        }
+
+        // Pass 2: Fallback on the All Subscriptions list if YouTube obfuscated viewIds
+        if (out.isEmpty() && looksLikeAllSubsScreen) {
+            for (n in nodes) {
+                val candidate = n.text.ifBlank { n.contentDesc }.trim()
+                if (candidate.length in 2..45) {
+                    emit(candidate)
+                }
+            }
+        }
+
+        return out
+    }
+
+    private fun cleanAccessibilityChannelName(raw: String): String? {
+        var s = raw.trim().replace(Regex("\\s+"), " ")
+        if (s.isEmpty()) return null
+        s = DESC_STATUS_SUFFIX_RE.replace(s, "").trim()
+        // Strip leading "Go to channel " or trailing " channel"
+        s = s.removePrefix("Go to channel ").removePrefix("go to channel ").trim()
+        if (s.length !in 2..55) return null
+        val lower = s.lowercase(Locale.US)
+        if (lower in YOUTUBE_UI_STOPWORDS) return null
+        if (DURATION_RE.matches(s)) return null
+        if (PURE_NUM_SYM_RE.matches(s)) return null
+        if (NOISE_META_RE.containsMatchIn(s)) return null
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return null
+        return s
+    }
 
     fun classifyChannel(
         id: String,
@@ -233,214 +417,4 @@ object YoutubeEducationFilter {
         }
         return haystack.contains(k)
     }
-
-    /**
-     * Injected into the in-app YouTube WebView on https://www.youtube.com/feed/channels.
-     * Mirrors extension/yt-subs-parser.js + extension/background.js pagination using the WebView's own session.
-     */
-    val WEBVIEW_SCAN_JS: String = """
-        (async function() {
-          const bridge = window.FocusGuardScanner;
-          if (!bridge) return;
-          try {
-            const readText = (f) => {
-              if (!f) return '';
-              if (typeof f === 'string') return f.trim();
-              if (typeof f.simpleText === 'string') return f.simpleText.trim();
-              if (Array.isArray(f.runs)) return f.runs.map(r => (r && r.text) || '').join('').trim();
-              return '';
-            };
-            const CHANNEL_KEYS = new Set(['expandedShelfContentsRenderer','gridRenderer','itemSectionRenderer','appendContinuationItemsAction']);
-            const getToken = (n) => {
-              const t1 = n && n.continuationItemRenderer && n.continuationItemRenderer.continuationEndpoint && n.continuationItemRenderer.continuationEndpoint.continuationCommand && n.continuationItemRenderer.continuationEndpoint.continuationCommand.token;
-              if (typeof t1 === 'string' && t1) return t1;
-              const t2 = n && n.nextContinuationData && n.nextContinuationData.continuation;
-              if (typeof t2 === 'string' && t2) return t2;
-              const t3 = n && n.reloadContinuationData && n.reloadContinuationData.continuation;
-              if (typeof t3 === 'string' && t3) return t3;
-              return '';
-            };
-            const collect = (root) => {
-              const channels = [];
-              const seen = new Set();
-              let prefTok = '', fallTok = '';
-              const walk = (node, inList) => {
-                if (!node || typeof node !== 'object') return;
-                if (Array.isArray(node)) {
-                  const hasCh = inList || node.some(x => x && typeof x === 'object' && (x.channelRenderer || x.compactChannelRenderer));
-                  for (const item of node) walk(item, hasCh);
-                  return;
-                }
-                const cr = node.channelRenderer || node.compactChannelRenderer;
-                if (cr && typeof cr === 'object') {
-                  const id = typeof cr.channelId === 'string' ? cr.channelId.trim() : '';
-                  const name = readText(cr.title) || readText(cr.displayName);
-                  const canon = String((cr.navigationEndpoint && cr.navigationEndpoint.browseEndpoint && cr.navigationEndpoint.browseEndpoint.canonicalBaseUrl) || '');
-                  const hm = canon.match(/@[A-Za-z0-9._-]+/);
-                  const handle = hm ? hm[0].toLowerCase() : '';
-                  const description = readText(cr.descriptionSnippet).slice(0, 200);
-                  const key = id || handle || name;
-                  if (key && !seen.has(key)) {
-                    seen.add(key);
-                    channels.push({ id, handle, name: name || handle || id, description });
-                  }
-                }
-                const tok = getToken(node);
-                if (tok) {
-                  if (inList && !prefTok) prefTok = tok;
-                  else if (!fallTok) fallTok = tok;
-                }
-                for (const k of Object.keys(node)) {
-                  const v = node[k];
-                  if (v && typeof v === 'object') walk(v, inList || CHANNEL_KEYS.has(k));
-                }
-              };
-              walk(root, false);
-              return { channels, continuation: prefTok || fallTok };
-            };
-            const extractJson = (html, marker) => {
-              const idx = html.indexOf(marker);
-              if (idx === -1) return null;
-              const start = html.indexOf('{', idx + marker.length);
-              if (start === -1) return null;
-              let depth = 0, inStr = false, esc = false;
-              for (let i = start; i < html.length; i++) {
-                const c = html[i];
-                if (inStr) {
-                  if (esc) esc = false;
-                  else if (c === '\\') esc = true;
-                  else if (c === '"') inStr = false;
-                  continue;
-                }
-                if (c === '"') inStr = true;
-                else if (c === '{') depth++;
-                else if (c === '}') {
-                  depth--;
-                  if (depth === 0) {
-                    try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
-                  }
-                }
-              }
-              return null;
-            };
-            const getCookie = (name) => {
-              const parts = (document.cookie || '').split(';');
-              for (const p of parts) {
-                const idx = p.indexOf('=');
-                if (idx > 0 && p.slice(0, idx).trim() === name) return p.slice(idx + 1).trim();
-              }
-              return '';
-            };
-            const buildAuth = async (origin) => {
-              const sap = getCookie('__Secure-3PAPISID') || getCookie('SAPISID');
-              if (!sap || !crypto || !crypto.subtle) return '';
-              const ts = Math.floor(Date.now() / 1000);
-              const bytes = new TextEncoder().encode(ts + ' ' + sap + ' ' + origin);
-              const digest = await crypto.subtle.digest('SHA-1', bytes);
-              const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-              return 'SAPISIDHASH ' + ts + '_' + hex;
-            };
-
-            const ytcfgData = (window.ytcfg && window.ytcfg.data_) || {};
-            const loggedInFlag = ytcfgData.LOGGED_IN;
-            const hasCookie = Boolean(getCookie('__Secure-3PAPISID') || getCookie('SAPISID'));
-            if (loggedInFlag === false && !hasCookie) {
-              bridge.onScanError('Please sign in to your YouTube account above first, then tap Scan Subscriptions.');
-              return;
-            }
-
-            let initialData = window.ytInitialData || null;
-            let apiKey = ytcfgData.INNERTUBE_API_KEY || '';
-            let clientVersion = ytcfgData.INNERTUBE_CLIENT_VERSION || '2.20260101.00.00';
-            let sessionIndex = String(ytcfgData.SESSION_INDEX || '0');
-            let visitorData = ytcfgData.VISITOR_DATA || '';
-            const origin = location.origin || 'https://www.youtube.com';
-
-            if (!location.pathname.includes('/feed/channels') || !initialData) {
-              const r = await fetch(origin + '/feed/channels', { credentials: 'include' });
-              if (!r.ok) throw new Error('YouTube returned HTTP ' + r.status);
-              const html = await r.text();
-              if (/"LOGGED_IN":false/.test(html) && !hasCookie) {
-                bridge.onScanError('Please sign in to your YouTube account above first, then tap Scan Subscriptions.');
-                return;
-              }
-              initialData = extractJson(html, 'var ytInitialData = ') || extractJson(html, 'window["ytInitialData"] = ');
-              const km = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
-              const vm = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/);
-              const sm = html.match(/"SESSION_INDEX":"([^"]+)"/);
-              const vis = html.match(/"VISITOR_DATA":"([^"]+)"/);
-              if (km) apiKey = km[1];
-              if (vm) clientVersion = vm[1];
-              if (sm) sessionIndex = sm[1];
-              if (vis) visitorData = vis[1];
-            }
-
-            const all = new Map();
-            let continuation = '';
-            if (initialData) {
-              const first = collect(initialData);
-              for (const ch of first.channels) all.set(ch.id || ch.handle || ch.name, ch);
-              continuation = first.continuation;
-              bridge.onScanProgress(all.size);
-            }
-
-            const authHeader = await buildAuth(origin);
-            let pages = 1;
-            const seenTokens = new Set();
-            while (continuation && apiKey && authHeader && pages < 25 && !seenTokens.has(continuation)) {
-              seenTokens.add(continuation);
-              pages++;
-              const headers = {
-                'Content-Type': 'application/json',
-                'Authorization': authHeader,
-                'X-Goog-AuthUser': sessionIndex,
-                'X-Origin': origin
-              };
-              if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
-              const resp = await fetch(origin + '/youtubei/v1/browse?key=' + encodeURIComponent(apiKey), {
-                method: 'POST',
-                credentials: 'include',
-                headers,
-                body: JSON.stringify({
-                  context: { client: { clientName: 'WEB', clientVersion } },
-                  continuation
-                })
-              });
-              if (!resp.ok) break;
-              const pageJson = await resp.json();
-              const next = collect(pageJson);
-              for (const ch of next.channels) all.set(ch.id || ch.handle || ch.name, ch);
-              bridge.onScanProgress(all.size);
-              if (next.channels.length === 0) break;
-              continuation = next.continuation;
-            }
-
-            // DOM fallback if YouTube served a different layout
-            if (all.size === 0) {
-              const nodes = document.querySelectorAll('ytd-channel-renderer, ytm-compact-channel-renderer');
-              nodes.forEach((el) => {
-                const titleEl = el.querySelector('#text.ytd-channel-name, #channel-title, h4, .compact-media-item-headline');
-                const descEl = el.querySelector('#description, .compact-media-item-stats');
-                const linkEl = el.querySelector('a[href*="/@"], a[href*="/channel/"]');
-                const name = (titleEl && titleEl.textContent || '').trim();
-                const href = (linkEl && linkEl.getAttribute('href') || '').trim();
-                const hm = href.match(/@[A-Za-z0-9._-]+/);
-                const idm = href.match(/UC[A-Za-z0-9_-]{20,}/);
-                const id = idm ? idm[0] : '';
-                const handle = hm ? hm[0].toLowerCase() : '';
-                const description = (descEl && descEl.textContent || '').trim().slice(0, 200);
-                if (name) all.set(id || handle || name, { id, handle, name, description });
-              });
-            }
-
-            if (all.size === 0) {
-              bridge.onScanError('No subscribed channels found. Make sure you are signed into YouTube on the Subscriptions page above.');
-              return;
-            }
-            bridge.onScanComplete(JSON.stringify(Array.from(all.values())));
-          } catch (err) {
-            bridge.onScanError((err && err.message) ? String(err.message) : 'Subscription scan failed.');
-          }
-        })();
-    """.trimIndent()
 }
