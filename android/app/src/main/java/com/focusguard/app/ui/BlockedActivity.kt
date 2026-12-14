@@ -9,7 +9,10 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.ui.theme.FgBg
 import com.focusguard.app.ui.theme.FgMuted
@@ -51,6 +55,9 @@ class BlockedActivity : ComponentActivity() {
     }
 
     private var audioFocusRequest: AudioFocusRequest? = null
+    private val targetState = mutableStateOf("Distraction")
+    private val reasonState = mutableStateOf("Focus Mode Active")
+    private val endsAtState = mutableLongStateOf(0L)
 
     override fun onResume() {
         super.onResume()
@@ -92,12 +99,19 @@ class BlockedActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val target = intent.getStringExtra(EXTRA_TARGET) ?: "Distraction"
-        val reason = intent.getStringExtra(EXTRA_REASON) ?: "Focus Mode Active"
-        val endsAtMs = intent.getLongExtra(EXTRA_ENDS_AT_MS, 0L)
-        val endLabel = if (endsAtMs > 0L) SchedulerEngine.formatTimestamp12h(endsAtMs) else ""
+        applyBlockIntent(intent)
+
+        // Stay on BlockedActivity until the user explicitly taps Return to Home
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = Unit
+        })
 
         setContent {
+            val target = targetState.value
+            val reason = reasonState.value
+            val endsAtMs = endsAtState.longValue
+            val endLabel = if (endsAtMs > 0L) SchedulerEngine.formatTimestamp12h(endsAtMs) else ""
+
             FocusGuardTheme {
                 Column(
                     modifier = Modifier
@@ -152,7 +166,7 @@ class BlockedActivity : ComponentActivity() {
                                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                     }
                                     startActivity(home)
-                                    finish()
+                                    finishAndRemoveTask()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                                 modifier = Modifier.fillMaxWidth()
@@ -164,5 +178,28 @@ class BlockedActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyBlockIntent(intent)
+    }
+
+    private fun applyBlockIntent(intent: Intent?) {
+        val rawTarget = intent?.getStringExtra(EXTRA_TARGET) ?: "Distraction"
+        targetState.value = resolveDisplayTarget(rawTarget)
+        reasonState.value = intent?.getStringExtra(EXTRA_REASON)?.ifBlank { "Focus Mode Active" } ?: "Focus Mode Active"
+        endsAtState.longValue = intent?.getLongExtra(EXTRA_ENDS_AT_MS, 0L) ?: 0L
+    }
+
+    private fun resolveDisplayTarget(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return "Distraction"
+        if (clean.contains('.') && !clean.contains(' ')) {
+            val resolved = AppCatalog.resolveAppDisplayName(this, clean)
+            if (resolved != clean) return resolved
+        }
+        return clean
     }
 }

@@ -2079,6 +2079,12 @@ namespace FocusGuardApp
 
         private bool ShowAreYouSureDialog(string title, string description, Color accentColor)
         {
+            return ShowAreYouSureDialog(title, description, accentColor, "Stay Focused (Cancel)");
+        }
+
+        private bool ShowAreYouSureDialog(string title, string description, Color accentColor, string cancelText)
+        {
+            bool isNeutralCancel = string.Equals(cancelText, "No", StringComparison.OrdinalIgnoreCase);
             using (var dlg = new Form())
             {
                 dlg.Text = "FocusGuard — Defense Shield";
@@ -2129,7 +2135,7 @@ namespace FocusGuardApp
                     UseMnemonic = false
                 };
 
-                var btnCancel = MakeButton("Stay Focused (Cancel)", Teal, Color.White, 190, 36);
+                var btnCancel = MakeButton(cancelText, isNeutralCancel ? SubBg : Teal, isNeutralCancel ? TextPrimary : Color.White, 190, 36);
                 btnCancel.Location = new Point(20, 178);
                 btnCancel.DialogResult = DialogResult.Cancel;
 
@@ -2148,7 +2154,9 @@ namespace FocusGuardApp
                         countdown.Stop();
                         btnProceed.Text = "Yes, I'm Sure — Continue";
                         btnProceed.Enabled = true;
-                        lblHint.Text = "Countdown complete. Click Continue to proceed, or Cancel to stay focused.";
+                        lblHint.Text = isNeutralCancel
+                            ? "Countdown complete. Click Continue to proceed, or No to cancel."
+                            : "Countdown complete. Click Continue to proceed, or Cancel to stay focused.";
                         lblHint.ForeColor = TextMuted;
                     }
                     else
@@ -3028,7 +3036,7 @@ namespace FocusGuardApp
         private void DoStartEnableProtection()
         {
             if (!ShowAreYouSureDialog("Enable Uninstall Protection?",
-                "Once enabled, deleting schedules/sites/channels, changing settings, and uninstalling FocusGuard will require your chosen protection method.\r\nWait 10 seconds and tap Yes to choose Master Password, Telegram, or Email.", Teal))
+                "Once enabled, deleting schedules/sites/channels, changing settings, and uninstalling FocusGuard will require your chosen protection method.\r\nWait 10 seconds and tap Yes to choose Master Password, Telegram, or Email.", Teal, "No"))
             {
                 return;
             }

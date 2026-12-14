@@ -44,7 +44,8 @@
             android:name=".ui.BlockedActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTop" />
+            android:launchMode="singleInstance"
+            android:taskAffinity="" />
 
         <service
             android:name=".service.FocusAccessibilityService"

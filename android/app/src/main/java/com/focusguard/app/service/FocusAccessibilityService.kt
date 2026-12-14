@@ -67,6 +67,7 @@ class FocusAccessibilityService : AccessibilityService() {
         private const val MAX_PANEL_OVERLAY_NODES = 250
         private const val ALERT_COOLDOWN_MS = 120_000L
         private const val BLOCK_DEBOUNCE_MS = 1200L
+        private const val APP_BLOCK_DEBOUNCE_MS = 450L
         private const val PAUSE_BEFORE_LEAVE_MS = 220L
         private const val VERIFY_CACHE_TTL_MS = 30 * 60_000L
         private const val VERIFY_FAIL_TTL_MS = 60_000L
@@ -170,6 +171,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastTamperAlertMs = 0L
     private var lastScanToastMs = 0L
     private var lastBlockTriggeredMs = 0L
+    private var lastAppOrSiteBlockMs = 0L
     private var lastApprovedWatchMs = 0L
     private var hasApprovedCurrentWatch = false
     private var lastApprovedVideoTitle = ""
@@ -326,9 +328,11 @@ class FocusAccessibilityService : AccessibilityService() {
 
         // 2a. Blocked Distracting Apps (uses active rule's effective target apps)
         if (status.effectiveBlockedPackages.contains(pkg)) {
-            performGlobalAction(GLOBAL_ACTION_HOME)
+            if (now - lastAppOrSiteBlockMs < APP_BLOCK_DEBOUNCE_MS) return
+            lastAppOrSiteBlockMs = now
+            val displayName = AppCatalog.resolveAppDisplayName(this, pkg)
             launchBlockedScreen(
-                target = pkg,
+                target = displayName,
                 reason = status.reasonLabel.ifBlank { "Focus Mode Active" },
                 endsAtMs = status.endsAtMs
             )
@@ -343,7 +347,8 @@ class FocusAccessibilityService : AccessibilityService() {
             for (rawUrl in urls) {
                 val matched = DomainAndYoutubeMatcher.urlMatchesBlockedDomains(rawUrl, status.effectiveBlockedDomains)
                 if (matched != null) {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    if (now - lastAppOrSiteBlockMs < APP_BLOCK_DEBOUNCE_MS) return
+                    lastAppOrSiteBlockMs = now
                     launchBlockedScreen(
                         target = matched,
                         reason = status.reasonLabel.ifBlank { "Blocked Website" },
@@ -648,8 +653,11 @@ class FocusAccessibilityService : AccessibilityService() {
             dispatchMediaPauseAndStop()
             performGlobalAction(GLOBAL_ACTION_BACK)
             tryClickClosePlayerButton(rootInActiveWindow)
-            launchBlockedScreen(target = target, reason = reason, endsAtMs = endsAtMs)
         }, PAUSE_BEFORE_LEAVE_MS)
+
+        mainHandler.postDelayed({
+            launchBlockedScreen(target = target, reason = reason, endsAtMs = endsAtMs)
+        }, PAUSE_BEFORE_LEAVE_MS + 120L)
 
         // Follow-up sweeps to kill any delayed background audio resume or floating PiP window
         mainHandler.postDelayed({
@@ -788,7 +796,11 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun launchBlockedScreen(target: String, reason: String, endsAtMs: Long) {
         val intent = Intent(this, BlockedActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
             putExtra(BlockedActivity.EXTRA_TARGET, target)
             putExtra(BlockedActivity.EXTRA_REASON, reason)
             putExtra(BlockedActivity.EXTRA_ENDS_AT_MS, endsAtMs)

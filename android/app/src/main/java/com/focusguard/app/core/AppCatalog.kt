@@ -99,6 +99,16 @@ object AppCatalog {
         return seen.values.sortedBy { it.label.lowercase(Locale.US) }
     }
 
+    fun resolveAppDisplayName(context: Context, packageName: String): String {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return pkg
+        return runCatching {
+            val pm = context.packageManager
+            val appInfo = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull() ?: pkg
+    }
+
     fun filterSuggestions(
         apps: List<InstalledApp>,
         query: String,

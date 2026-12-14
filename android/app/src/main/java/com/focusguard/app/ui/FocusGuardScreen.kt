@@ -1527,6 +1527,7 @@ private fun ShieldTab(
 ) {
     val context = LocalContext.current
     var enablingProtectionFlow by remember { mutableStateOf(false) }
+    var confirmEnableProtection by remember { mutableStateOf(false) }
     var newRecoveryCode by remember { mutableStateOf("") }
 
     if (config.uninstallProtectionEnabled && enablingProtectionFlow) {
@@ -1568,15 +1569,7 @@ private fun ShieldTab(
                 fontSize = 12.sp
             )
             Button(
-                onClick = {
-                    onConfirmAction(
-                        "Enable Uninstall Protection?",
-                        "Once enabled, deleting rules, changing settings, and uninstalling FocusGuard will require your chosen protection method.\nWait 10 seconds and tap Yes to select Master Password, Telegram, or Email.",
-                        "Yes, I'm Sure — Continue"
-                    ) {
-                        enablingProtectionFlow = true
-                    }
-                },
+                onClick = { confirmEnableProtection = true },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1660,6 +1653,21 @@ private fun ShieldTab(
                 }
             }
         }
+    }
+
+    if (confirmEnableProtection) {
+        AreYouSureDialog(
+            title = "Enable Uninstall Protection?",
+            message = "Once enabled, deleting rules, changing settings, and uninstalling FocusGuard will require your chosen protection method.\nWait 10 seconds and tap Yes to select Master Password, Telegram, or Email.",
+            confirmText = "Yes, I'm Sure — Continue",
+            cancelText = "No",
+            positiveConfirm = true,
+            onCancel = { confirmEnableProtection = false },
+            onConfirm = {
+                confirmEnableProtection = false
+                enablingProtectionFlow = true
+            }
+        )
     }
 
     if (newRecoveryCode.isNotEmpty()) {
@@ -2080,6 +2088,8 @@ private fun AreYouSureDialog(
     title: String,
     message: String,
     confirmText: String = "Yes, I'm Sure — Continue",
+    cancelText: String = "Stay Focused",
+    positiveConfirm: Boolean = false,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -2099,7 +2109,7 @@ private fun AreYouSureDialog(
             Column {
                 Text(
                     "FOCUS DEFENSE SHIELD — ARE YOU SURE?",
-                    color = FgDanger,
+                    color = if (positiveConfirm) FgTeal else FgDanger,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp
                 )
@@ -2112,6 +2122,7 @@ private fun AreYouSureDialog(
                 Text(message, color = FgMuted, fontSize = 13.sp)
                 Text(
                     if (secondsLeft > 0) "Pause ${secondsLeft}s to make sure you really want to continue."
+                    else if (positiveConfirm) "Countdown finished. Continue, or tap $cancelText to cancel."
                     else "Countdown finished. Continue, or stay focused.",
                     color = if (secondsLeft > 0) FgAmber else FgTeal,
                     fontWeight = FontWeight.SemiBold,
@@ -2123,17 +2134,26 @@ private fun AreYouSureDialog(
             Button(
                 enabled = secondsLeft == 0,
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (positiveConfirm) FgTeal else FgDanger,
+                    contentColor = if (positiveConfirm) FgBg else FgText
+                )
             ) {
                 Text(if (secondsLeft > 0) "Wait ${secondsLeft}s..." else confirmText)
             }
         },
         dismissButton = {
-            Button(
-                onClick = onCancel,
-                colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
-            ) {
-                Text("Stay Focused", fontWeight = FontWeight.SemiBold)
+            if (positiveConfirm) {
+                OutlinedButton(onClick = onCancel) {
+                    Text(cancelText, color = FgMuted, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Button(
+                    onClick = onCancel,
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text(cancelText, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     )
