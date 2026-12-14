@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FocusGuard",
-  "version": "1.0.0",
+  "version": "1.4.11",
   "description": "Scheduled distracting website blocker and YouTube Educational-Only Mode paired with the FocusGuard Windows service.",
   "icons": {
     "16": "icons/icon-16.png",

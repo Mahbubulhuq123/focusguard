@@ -1,5 +1,6 @@
 package com.focusguard.app.ui
 
+import android.app.Activity
 import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
@@ -15,6 +16,18 @@ import com.focusguard.app.service.FocusAccessibilityService
 import java.io.File
 
 object PermissionHelper {
+
+    private const val DEVICE_ADMIN_ACTIVATION_GRACE_MS = 45_000L
+
+    @Volatile
+    private var deviceAdminActivationGraceUntilMs: Long = 0L
+
+    fun markDeviceAdminActivationRequested(nowMs: Long = System.currentTimeMillis()) {
+        deviceAdminActivationGraceUntilMs = nowMs + DEVICE_ADMIN_ACTIVATION_GRACE_MS
+    }
+
+    fun isWithinDeviceAdminActivationGrace(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs <= deviceAdminActivationGraceUntilMs
 
     fun isAccessibilityEnabled(context: Context): Boolean {
         val expected = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
@@ -52,17 +65,34 @@ object PermissionHelper {
         )
     }
 
-    fun requestDeviceAdmin(context: Context) {
+    fun buildDeviceAdminIntent(context: Context): Intent {
+        markDeviceAdminActivationRequested()
         val comp = ComponentName(context, FocusDeviceAdminReceiver::class.java)
-        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+        return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
             putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp)
             putExtra(
                 DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                "Prevents uninstalling FocusGuard without your Master Password or Accountability Partner OTP."
+                "Protects FocusGuard settings and prevents unauthorized removal while Shield Protection is active."
             )
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+    }
+
+    fun requestDeviceAdmin(context: Context): Boolean {
+        val intent = buildDeviceAdminIntent(context).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (opened) return true
+        return runCatching {
+            val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            true
+        }.getOrDefault(false)
     }
 
     fun deactivateDeviceAdmin(context: Context) {

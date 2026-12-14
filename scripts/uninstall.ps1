@@ -44,14 +44,14 @@ if (-not $protectionOn) {
         } catch {
             $errMsg = $_.Exception.Message
             if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $errMsg = $_.ErrorDetails.Message }
-            Write-Host "Could not send $partnerLabel code ($errMsg). You can still use your 24-character Recovery Code." -ForegroundColor Yellow
+            Write-Host "Could not send $partnerLabel code ($errMsg). Check your internet connection or wait for your 72h Emergency Escape." -ForegroundColor Yellow
         }
         Write-Host ''
-        $promptText = "Enter Partner 6-digit $partnerLabel code (or Recovery Code)"
+        $promptText = "Enter Partner 6-digit $partnerLabel code"
     } else {
-        Write-Host 'Removing FocusGuard requires your Master Password or 24-character Emergency Recovery Code.'
+        Write-Host 'Removing FocusGuard requires your Master Password.'
         Write-Host ''
-        $promptText = 'Enter Master Password or Recovery Code'
+        $promptText = 'Enter Master Password'
     }
 
     $sec = Read-Host -Prompt $promptText -AsSecureString

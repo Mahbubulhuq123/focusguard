@@ -3,6 +3,7 @@ package com.focusguard.app
 import com.focusguard.app.core.OtpManager
 import com.focusguard.app.core.SecurityManager
 import com.focusguard.app.model.FocusConfig
+import com.focusguard.app.service.FocusAccessibilityService
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,15 +13,10 @@ import org.junit.Test
 class SecurityManagerTest {
 
     @Test
-    fun pbkdf2PasswordAndRecoveryVerificationWork() {
+    fun pbkdf2PasswordVerificationWork() {
         val hashed = SecurityManager.hashSecret("StudyHard!2026")
         assertTrue(SecurityManager.verifySecret("StudyHard!2026", hashed.hashHex, hashed.saltHex))
         assertFalse(SecurityManager.verifySecret("WrongPass", hashed.hashHex, hashed.saltHex))
-
-        val rec = SecurityManager.generateRecoveryCode()
-        assertTrue(rec.matches(Regex("^[2-9A-HJ-NP-Z]{4}(-[2-9A-HJ-NP-Z]{4}){5}$")))
-        val recHash = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(rec))
-        assertTrue(SecurityManager.verifySecret(SecurityManager.normalizeRecoveryInput(" $rec ".lowercase()), recHash.hashHex, recHash.saltHex))
     }
 
     @Test
@@ -77,12 +73,74 @@ class SecurityManagerTest {
         val roundTrip = FocusConfig.fromJson(fresh.toJson())
         assertFalse(roundTrip.uninstallProtectionEnabled)
 
-        // Legacy v1.1.x config without uninstallProtectionEnabled key stays protected
+        // Legacy v1.1.x config without uninstallProtectionEnabled key (and with old recoveryHash/recoverySalt) stays protected
         val legacyJson = JSONObject(
-            """{"setupCompleted":true,"passwordHash":"abc123","protectionLocked":true}"""
+            """{"setupCompleted":true,"passwordHash":"abc123","recoveryHash":"legacyHash","recoverySalt":"legacySalt","protectionLocked":true}"""
         )
         val migrated = FocusConfig.fromJson(legacyJson)
         assertTrue(migrated.uninstallProtectionEnabled)
         assertTrue(migrated.protectionLocked)
+    }
+
+    @Test
+    fun tamperShieldAllowsDeviceAdminActivationOnlyWhenInactive() {
+        // Allowing Device Admin activation screen while Device Admin is not yet active
+        assertFalse(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.android.settings",
+                className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+                joinedLowerText = "activate device admin app? focusguard uninstall shield cannot be uninstalled while active",
+                isDeviceAdminActive = false,
+                inDeviceAdminActivationGrace = false
+            )
+        )
+        // Allowing OEM activation screen during activation grace window when inactive
+        assertFalse(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.android.settings",
+                className = "android.widget.ScrollView",
+                joinedLowerText = "phone administrator focusguard activate cancel",
+                isDeviceAdminActive = false,
+                inDeviceAdminActivationGrace = true
+            )
+        )
+        // Once Device Admin is active, opening DeviceAdminAdd / deactivate must be blocked
+        assertTrue(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.android.settings",
+                className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+                joinedLowerText = "device admin app focusguard deactivate this device admin app",
+                isDeviceAdminActive = true,
+                inDeviceAdminActivationGrace = true
+            )
+        )
+        // App Info (force stop / uninstall), Package Installer, and Accessibility stay blocked even during grace
+        assertTrue(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.android.settings",
+                className = "com.android.settings.applications.InstalledAppDetails",
+                joinedLowerText = "app info focusguard open uninstall force stop",
+                isDeviceAdminActive = false,
+                inDeviceAdminActivationGrace = true
+            )
+        )
+        assertTrue(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.google.android.packageinstaller",
+                className = "com.android.packageinstaller.UninstallerActivity",
+                joinedLowerText = "focusguard do you want to uninstall this app?",
+                isDeviceAdminActive = false,
+                inDeviceAdminActivationGrace = true
+            )
+        )
+        assertTrue(
+            FocusAccessibilityService.shouldBlockSettingsTamper(
+                pkg = "com.android.settings",
+                className = "com.android.settings.SubSettings",
+                joinedLowerText = "accessibility focusguard blocker shield on",
+                isDeviceAdminActive = false,
+                inDeviceAdminActivationGrace = true
+            )
+        )
     }
 }

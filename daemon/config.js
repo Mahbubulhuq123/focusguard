@@ -19,9 +19,6 @@ const DEFAULT_DOMAINS = [
   '9gag.com'
 ];
 
-// Excludes 0/O and 1/I so printed recovery codes are never misread.
-const RECOVERY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-
 function hashSecret(plain) {
   if (typeof plain !== 'string' || plain.length < 8) {
     throw new Error('Secret must be at least 8 characters');
@@ -46,19 +43,6 @@ function verifySecret(plain, stored) {
   }
 }
 
-function generateRecoveryCode() {
-  const bytes = crypto.randomBytes(24);
-  let raw = '';
-  for (let i = 0; i < 24; i++) {
-    raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
-  }
-  return raw.match(/.{1,4}/g).join('-');
-}
-
-function normalizeRecoveryInput(code) {
-  return String(code || '').trim().toUpperCase().replace(/\s+/g, '');
-}
-
 function defaultPartnerConfig() {
   return {
     enabled: false,
@@ -74,13 +58,12 @@ function defaultPartnerConfig() {
   };
 }
 
-function createDefaultConfig({ passwordHash = '', recoveryHash, heartbeatToken, uninstallProtectionEnabled = false }) {
-  return {
+function createDefaultConfig({ passwordHash = '', recoveryHash = '', heartbeatToken, uninstallProtectionEnabled = false }) {
+  const cfg = {
     version: 1,
     setupCompleted: !uninstallProtectionEnabled,
     uninstallProtectionEnabled: Boolean(uninstallProtectionEnabled),
     passwordHash: String(passwordHash || ''),
-    recoveryHash,
     heartbeatToken: heartbeatToken || crypto.randomBytes(32).toString('hex'),
     shieldLocked: false,
     extensionsUnlockUntil: 0,
@@ -115,6 +98,8 @@ function createDefaultConfig({ passwordHash = '', recoveryHash, heartbeatToken, 
       blockedChannels: []
     }
   };
+  if (recoveryHash) cfg.recoveryHash = String(recoveryHash);
+  return cfg;
 }
 
 function canonicalPayload(cfg) {
@@ -448,8 +433,6 @@ module.exports = {
   DEFAULT_DOMAINS,
   hashSecret,
   verifySecret,
-  generateRecoveryCode,
-  normalizeRecoveryInput,
   createDefaultConfig,
   signConfig,
   verifyConfigSignature,

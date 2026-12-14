@@ -30,6 +30,7 @@ import com.focusguard.app.model.ActiveStatus
 import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.ui.BlockedActivity
 import com.focusguard.app.ui.MainActivity
+import com.focusguard.app.ui.PermissionHelper
 
 class FocusAccessibilityService : AccessibilityService() {
 
@@ -122,6 +123,39 @@ class FocusAccessibilityService : AccessibilityService() {
             "video_title",
             "player_title"
         )
+
+        internal fun shouldBlockSettingsTamper(
+            pkg: String,
+            className: String,
+            joinedLowerText: String,
+            isDeviceAdminActive: Boolean,
+            inDeviceAdminActivationGrace: Boolean
+        ): Boolean {
+            if (pkg !in SETTINGS_PACKAGES) return false
+            if (!joinedLowerText.contains("focusguard")) return false
+            // Never block activating Device Admin when it is NOT yet active (tightening protection).
+            if (!isDeviceAdminActive && pkg == "com.android.settings") {
+                val cls = className.lowercase()
+                val isAdminActivateActivity = cls.contains("deviceadminadd") || cls.contains("deviceadminsettings")
+                val hasDeactivate = joinedLowerText.contains("deactivate")
+                val hasOtherDanger = joinedLowerText.contains("force stop") ||
+                    hasDeactivate ||
+                    joinedLowerText.contains("accessibility")
+                if (isAdminActivateActivity && !hasDeactivate) return false
+                if (inDeviceAdminActivationGrace && !hasOtherDanger &&
+                    (joinedLowerText.contains("device admin") ||
+                        joinedLowerText.contains("admin app") ||
+                        joinedLowerText.contains("activate"))
+                ) {
+                    return false
+                }
+            }
+            return joinedLowerText.contains("uninstall") ||
+                joinedLowerText.contains("force stop") ||
+                joinedLowerText.contains("deactivate") ||
+                joinedLowerText.contains("device admin") ||
+                joinedLowerText.contains("accessibility")
+        }
     }
 
     private data class WatchTreeNode(
@@ -175,6 +209,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastApprovedWatchMs = 0L
     private var hasApprovedCurrentWatch = false
     private var lastApprovedVideoTitle = ""
+    private var lastSettingsWindowClassName = ""
     private var trailingCheckScheduled = false
     private var watchdogScheduled = false
     @Volatile
@@ -268,19 +303,32 @@ class FocusAccessibilityService : AccessibilityService() {
             scheduleTrailingYoutubeCheck(CLICK_RECHECK_DELAY_MS)
         }
 
+        val eventClassName = event.className?.toString().orEmpty()
+        if (pkg in SETTINGS_PACKAGES && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastSettingsWindowClassName = eventClassName
+        } else if (pkg !in SETTINGS_PACKAGES && pkg != "com.android.systemui") {
+            lastSettingsWindowClassName = ""
+        }
+
         // 1. Uninstall & Settings Tamper Shield when uninstall protection is enabled & locked
         if (config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked && !repo.isUnlockedNow(now) && pkg in SETTINGS_PACKAGES) {
             val root = rootInActiveWindow ?: return
             val texts = mutableListOf<String>()
             collectNodeTexts(root, texts, maxNodes = 80)
             val joined = texts.joinToString(" ").lowercase()
-            val touchesFocusGuard = joined.contains("focusguard")
-            val dangerousAction = joined.contains("uninstall") ||
-                joined.contains("force stop") ||
-                joined.contains("deactivate") ||
-                joined.contains("device admin") ||
-                joined.contains("accessibility")
-            if (touchesFocusGuard && dangerousAction) {
+            val effectiveClassName = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                eventClassName
+            } else {
+                lastSettingsWindowClassName.ifEmpty { eventClassName }
+            }
+            if (shouldBlockSettingsTamper(
+                    pkg = pkg,
+                    className = effectiveClassName,
+                    joinedLowerText = joined,
+                    isDeviceAdminActive = PermissionHelper.isDeviceAdminActive(this),
+                    inDeviceAdminActivationGrace = PermissionHelper.isWithinDeviceAdminActivationGrace(now)
+                )
+            ) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 if (now - lastTamperAlertMs > ALERT_COOLDOWN_MS) {
                     lastTamperAlertMs = now

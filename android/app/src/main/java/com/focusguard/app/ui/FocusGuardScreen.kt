@@ -1,7 +1,5 @@
 package com.focusguard.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +70,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.InstalledApp
@@ -1557,7 +1559,37 @@ private fun ShieldTab(
     val context = LocalContext.current
     var enablingProtectionFlow by remember { mutableStateOf(false) }
     var confirmEnableProtection by remember { mutableStateOf(false) }
-    var newRecoveryCode by remember { mutableStateOf("") }
+    var adminActive by remember { mutableStateOf(PermissionHelper.isDeviceAdminActive(context)) }
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val nowActive = PermissionHelper.isDeviceAdminActive(context)
+        adminActive = nowActive
+        if (nowActive) {
+            onNotify("Device Admin Uninstall Protection enabled!", false)
+        }
+    }
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                adminActive = PermissionHelper.isDeviceAdminActive(context)
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+    fun launchDeviceAdmin() {
+        val launched = runCatching {
+            deviceAdminLauncher.launch(PermissionHelper.buildDeviceAdminIntent(context))
+            true
+        }.getOrElse {
+            PermissionHelper.requestDeviceAdmin(context)
+        }
+        if (!launched) {
+            onNotify("Could not open Device Admin screen. Open Settings -> Security -> Device admin apps -> FocusGuard.", true)
+        }
+    }
 
     if (config.uninstallProtectionEnabled && enablingProtectionFlow) {
         enablingProtectionFlow = false
@@ -1617,11 +1649,10 @@ private fun ShieldTab(
                 enablingFlow = true,
                 repo = repo,
                 onConfirmAction = onConfirmAction,
-                onProtectionActivated = { rec ->
+                onProtectionActivated = {
                     enablingProtectionFlow = false
-                    if (rec.isNotEmpty()) newRecoveryCode = rec
                     if (!PermissionHelper.isDeviceAdminActive(context)) {
-                        PermissionHelper.requestDeviceAdmin(context)
+                        launchDeviceAdmin()
                     }
                 },
                 onNotify = onNotify
@@ -1654,9 +1685,6 @@ private fun ShieldTab(
                     enablingFlow = false,
                     repo = repo,
                     onConfirmAction = onConfirmAction,
-                    onProtectionActivated = { rec ->
-                        if (rec.isNotEmpty()) newRecoveryCode = rec
-                    },
                     onNotify = onNotify
                 )
                 Spacer(Modifier.height(4.dp))
@@ -1670,6 +1698,7 @@ private fun ShieldTab(
                             runCatching {
                                 repo.disableUninstallProtection()
                                 PermissionHelper.deactivateDeviceAdmin(context)
+                                adminActive = PermissionHelper.isDeviceAdminActive(context)
                             }
                                 .onSuccess { onNotify("Uninstall Protection is now OFF.", false) }
                                 .onFailure { onNotify(it.message ?: "Could not disable protection.", true) }
@@ -1699,40 +1728,6 @@ private fun ShieldTab(
         )
     }
 
-    if (newRecoveryCode.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { newRecoveryCode = "" },
-            containerColor = FgSurface,
-            title = { Text("Save Emergency Recovery Code", color = FgAmber, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Uninstall Protection is now ON! Save this 24-character Emergency Recovery Code offline (shown only once):",
-                        color = FgMuted,
-                        fontSize = 13.sp
-                    )
-                    Text(newRecoveryCode, color = FgText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    TextButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("FocusGuard Recovery Code", newRecoveryCode))
-                        onNotify("Recovery Code copied to clipboard.", false)
-                    }) {
-                        Text("Copy Recovery Code", color = FgTeal)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { newRecoveryCode = "" },
-                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
-                ) {
-                    Text("I Saved It", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
-    }
-
-    val adminActive = PermissionHelper.isDeviceAdminActive(context)
     if (config.uninstallProtectionEnabled || adminActive) {
         SectionCard("Device Admin Uninstall Shield & Emergency Escape") {
             Text(
@@ -1744,7 +1739,7 @@ private fun ShieldTab(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!adminActive) {
                     Button(
-                        onClick = { PermissionHelper.requestDeviceAdmin(context) },
+                        onClick = { launchDeviceAdmin() },
                         colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
                     ) {
                         Text("Enable Device Admin")
@@ -1762,6 +1757,7 @@ private fun ShieldTab(
                                     "Yes, Deactivate Shield"
                                 ) {
                                     PermissionHelper.deactivateDeviceAdmin(context)
+                                    adminActive = PermissionHelper.isDeviceAdminActive(context)
                                     onNotify("Device Admin deactivated. You may now uninstall FocusGuard.", false)
                                 }
                             }
@@ -1816,7 +1812,7 @@ private fun PartnerSetupWidget(
     enablingFlow: Boolean = false,
     repo: ConfigRepository,
     onConfirmAction: ((String, String, String, () -> Unit) -> Unit)? = null,
-    onProtectionActivated: ((String) -> Unit)? = null,
+    onProtectionActivated: (() -> Unit)? = null,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -1888,10 +1884,10 @@ private fun PartnerSetupWidget(
                             return@Button
                         }
                         runCatching { repo.enableMasterPasswordProtection(masterPass1) }
-                            .onSuccess { rec ->
+                            .onSuccess {
                                 masterPass1 = ""
                                 masterPass2 = ""
-                                onProtectionActivated?.invoke(rec)
+                                onProtectionActivated?.invoke()
                                 onNotify("Uninstall Protection is now ON (Master Password mode)!", false)
                             }
                             .onFailure { onNotify(it.message ?: "Failed to activate protection.", true) }
@@ -2016,10 +2012,10 @@ private fun PartnerSetupWidget(
             if (awaitingVerify) {
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
-                        .onSuccess { rec ->
+                        .onSuccess {
                             otpCode = ""
                             awaitingVerify = false
-                            onProtectionActivated?.invoke(rec)
+                            onProtectionActivated?.invoke()
                             onNotify("Zero-Setup Telegram Partner Lock Activated! Uninstall Protection is now ON.", false)
                         }
                         .onFailure { onNotify(it.message ?: "Verification failed.", true) }
@@ -2073,10 +2069,10 @@ private fun PartnerSetupWidget(
             if (awaitingVerify) {
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
-                        .onSuccess { rec ->
+                        .onSuccess {
                             otpCode = ""
                             awaitingVerify = false
-                            onProtectionActivated?.invoke(rec)
+                            onProtectionActivated?.invoke()
                             onNotify("Zero-Setup Email Partner Lock Activated! Uninstall Protection is now ON.", false)
                         }
                         .onFailure { onNotify(it.message ?: "Verification failed.", true) }
@@ -2197,7 +2193,6 @@ private fun UnlockDialog(
 ) {
     val scope = rememberCoroutineScope()
     val partnerMode = config.partner.isPartnerActive()
-    var useRecovery by remember { mutableStateOf(false) }
     var secret by remember { mutableStateOf("") }
     var infoMsg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -2207,15 +2202,14 @@ private fun UnlockDialog(
         containerColor = FgSurface,
         title = {
             Text(
-                if (useRecovery) "Unlock with Recovery Code"
-                else if (partnerMode) "Unlock via ${if (config.partner.mode == ProtectionMode.TELEGRAM) "Telegram" else "Email"} Partner OTP"
+                if (partnerMode) "Unlock via ${if (config.partner.mode == ProtectionMode.TELEGRAM) "Telegram" else "Email"} Partner OTP"
                 else "Unlock with Master Password",
                 color = FgText
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (partnerMode && !useRecovery) {
+                if (partnerMode) {
                     Button(
                         enabled = !busy,
                         onClick = {
@@ -2242,28 +2236,20 @@ private fun UnlockDialog(
                     onValueChange = { secret = it },
                     label = {
                         Text(
-                            if (useRecovery) "24-Char Recovery Code"
-                            else if (partnerMode) "Enter 6-Digit Code"
+                            if (partnerMode) "Enter 6-Digit Code"
                             else "Master Password"
                         )
                     },
-                    visualTransformation = if (!partnerMode && !useRecovery) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    visualTransformation = if (!partnerMode) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                TextButton(onClick = { useRecovery = !useRecovery; secret = ""; infoMsg = "" }) {
-                    Text(
-                        if (useRecovery) "Use Active Protection Mode instead" else "Use Emergency Recovery Code",
-                        color = FgTeal,
-                        fontSize = 12.sp
-                    )
-                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    runCatching { repo.unlock(secret, useRecoveryCode = useRecovery) }
+                    runCatching { repo.unlock(secret) }
                         .onSuccess { onSuccess(it) }
                         .onFailure { infoMsg = it.message ?: "Unlock failed." }
                 },

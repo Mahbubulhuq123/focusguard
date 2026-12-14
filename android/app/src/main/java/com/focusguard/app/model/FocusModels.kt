@@ -240,8 +240,6 @@ data class FocusConfig(
     val uninstallProtectionEnabled: Boolean = false,
     val passwordHash: String = "",
     val passwordSalt: String = "",
-    val recoveryHash: String = "",
-    val recoverySalt: String = "",
     val protectionLocked: Boolean = false,
     val quickLockUntilMs: Long = 0L,
     val quickLockCustomTargets: Boolean = false,
@@ -264,8 +262,6 @@ data class FocusConfig(
         put("uninstallProtectionEnabled", uninstallProtectionEnabled)
         put("passwordHash", passwordHash)
         put("passwordSalt", passwordSalt)
-        put("recoveryHash", recoveryHash)
-        put("recoverySalt", recoverySalt)
         put("protectionLocked", protectionLocked)
         put("quickLockUntilMs", quickLockUntilMs)
         put("quickLockCustomTargets", quickLockCustomTargets)
@@ -332,8 +328,6 @@ data class FocusConfig(
                 uninstallProtectionEnabled = uninstallProtectionEnabled,
                 passwordHash = passwordHash,
                 passwordSalt = obj.optString("passwordSalt", ""),
-                recoveryHash = obj.optString("recoveryHash", ""),
-                recoverySalt = obj.optString("recoverySalt", ""),
                 protectionLocked = obj.optBoolean("protectionLocked", uninstallProtectionEnabled),
                 quickLockUntilMs = obj.optLong("quickLockUntilMs", 0L),
                 quickLockCustomTargets = obj.optBoolean("quickLockCustomTargets", false),

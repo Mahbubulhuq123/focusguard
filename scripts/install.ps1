@@ -34,10 +34,10 @@ try {
     $svcOut = Build-FocusGuardService -DataDir $DataDir
     $appOut = Build-FocusGuardApp -DataDir $DataDir
 
-    # Initialize signed config (Uninstall Protection OFF by default), secret.key, extension/token.json, and one-time Recovery Code.
+    # Initialize signed config (Uninstall Protection OFF by default), secret.key, and extension/token.json.
     Remove-Item Env:FOCUSGUARD_INIT_PASSWORD -ErrorAction SilentlyContinue
-    $recoveryCode = (& $NodeExe (Join-Path $RepoRoot 'scripts\init-config.js') $DataDir).Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $recoveryCode) { throw 'Failed to initialize config.' }
+    & $NodeExe (Join-Path $RepoRoot 'scripts\init-config.js') $DataDir | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize config.' }
 
     # Protect secret.key immediately so only SYSTEM can read it.
     Invoke-Native 'icacls.exe' @((Join-Path $DataDir 'secret.key'), '/inheritance:r', '/grant:r', 'NT AUTHORITY\SYSTEM:F') | Out-Null
@@ -62,9 +62,6 @@ try {
     Write-Host " FocusGuard v$Version Installed & Running!" -ForegroundColor Green
     Write-Host '================================================================' -ForegroundColor Green
     Write-Host ''
-    Write-Host 'SAVE THIS ONE-TIME EMERGENCY RECOVERY CODE OFFLINE:' -ForegroundColor Yellow
-    Write-Host "  $recoveryCode" -ForegroundColor White
-    Write-Host ''
     Write-Host 'Shortcuts added to Desktop & Start Menu -> FocusGuard (native offline desktop app + system tray).'
     Write-Host 'Next steps (opening FocusGuard desktop app now):'
     Write-Host ' 1. Open brave://extensions, edge://extensions, and chrome://extensions.'
@@ -75,7 +72,7 @@ try {
 
     Start-Sleep -Seconds 2
     Start-Process $appOut
-    Read-Host 'Press Enter after you have saved your Emergency Recovery Code'
+    Read-Host 'Press Enter to close'
 } catch {
     Write-Host ''
     Write-Host "INSTALL FAILED: $($_.Exception.Message)" -ForegroundColor Red

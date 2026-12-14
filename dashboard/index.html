@@ -228,7 +228,7 @@
             <h3>Change Master Password</h3>
             <div class="form-grid-2">
               <div class="field">
-                <label for="cur-pass">Current Master Password (or Recovery Code)</label>
+                <label for="cur-pass">Current Master Password</label>
                 <input id="cur-pass" type="password" autocomplete="current-password" required>
               </div>
               <div class="field">
@@ -256,7 +256,7 @@
           <div class="subcard danger-zone">
             <h3>Uninstall FocusGuard</h3>
             <p class="muted">
-              Cleanly removes FocusGuardService, the watchdog task, HKLM browser policies, FocusGuard hosts entries, and C:\ProgramData\FocusGuard. Always requires your Master Password or Emergency Recovery Code.
+              Cleanly removes FocusGuardService, the watchdog task, HKLM browser policies, FocusGuard hosts entries, and C:\ProgramData\FocusGuard. Requires your active protection unlock method when Uninstall Protection is ON.
             </p>
             <button type="button" id="open-uninstall-btn" class="btn btn-danger">Uninstall FocusGuard</button>
           </div>
@@ -268,10 +268,10 @@
   <!-- Native Modal Dialog: Master Password Unlock (no redundant role/aria-modal per HTML standard) -->
   <dialog id="auth-dialog" closedby="any" aria-labelledby="auth-dialog-title">
     <h1 id="auth-dialog-title">Unlock FocusGuard Settings</h1>
-    <p class="muted">Enter your Master Password or 24-character Emergency Recovery Code. Settings auto-lock after 10 minutes.</p>
+    <p class="muted">Enter your Master Password. Settings auto-lock after 10 minutes.</p>
     <form id="auth-form" novalidate>
       <div class="field">
-        <label for="auth-password">Master Password or Recovery Code</label>
+        <label for="auth-password">Master Password</label>
         <input id="auth-password" type="password" autocomplete="current-password" required autofocus aria-describedby="auth-error">
       </div>
       <p id="auth-error" class="field-error" role="alert"></p>
@@ -285,10 +285,10 @@
   <!-- Native Modal Dialog: Destructive Uninstall Confirmation (safe Cancel button gets autofocus) -->
   <dialog id="uninstall-dialog" closedby="any" aria-labelledby="uninstall-dialog-title">
     <h1 id="uninstall-dialog-title">Uninstall FocusGuard?</h1>
-    <p class="muted">This removes all blocking rules, browser policies, and the Windows service. Enter your Master Password or Recovery Code to confirm.</p>
+    <p class="muted">This removes all blocking rules, browser policies, and the Windows service. Enter your Master Password to confirm.</p>
     <form id="uninstall-form" novalidate>
       <div class="field">
-        <label for="uninstall-password">Master Password or Recovery Code</label>
+        <label for="uninstall-password">Master Password</label>
         <input id="uninstall-password" type="password" autocomplete="current-password" required aria-describedby="uninstall-error">
       </div>
       <p id="uninstall-error" class="field-error" role="alert"></p>

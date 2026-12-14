@@ -97,11 +97,11 @@ try {
                 } catch {
                     $errMsg = $_.Exception.Message
                     if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $errMsg = $_.ErrorDetails.Message }
-                    Write-Host "Could not send $pLabel code ($errMsg). You can use your 24-character Recovery Code." -ForegroundColor Yellow
+                    Write-Host "Could not send $pLabel code ($errMsg)." -ForegroundColor Yellow
                 }
-                $plain = Read-PlainSecret "Enter Partner 6-digit $pLabel code (or Recovery Code)"
+                $plain = Read-PlainSecret "Enter Partner 6-digit $pLabel code"
             } else {
-                $plain = Read-PlainSecret 'Enter Master Password (or Recovery Code) to authorize this one-time upgrade'
+                $plain = Read-PlainSecret 'Enter Master Password to authorize this one-time upgrade'
             }
             $body = @{ password = $plain } | ConvertTo-Json -Compress
             $plain = ''

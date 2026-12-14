@@ -1782,7 +1782,7 @@ namespace FocusGuardApp
 
             _pnlChangePass = MakeCard(760, 136);
             _pnlChangePass.Controls.Add(MakeHeading("Change Master Password", 16, 12));
-            _pnlChangePass.Controls.Add(MakeFieldLabel("Current Password or Recovery Code", 16, 42));
+            _pnlChangePass.Controls.Add(MakeFieldLabel("Current Master Password", 16, 42));
             _txtCurPass = MakeTextBox(16, 64, 260, "");
             _txtCurPass.UseSystemPasswordChar = true;
             _pnlChangePass.Controls.Add(MakeFieldLabel("New Master Password (min 8 chars)", 294, 42));
@@ -2178,7 +2178,7 @@ namespace FocusGuardApp
                 return;
             }
             string secret = ShowApprovalDialog("Unlock FocusGuard Settings",
-                "Enter your Master Password or 24-character Emergency Recovery Code:", "Unlock", Teal, "unlock", true);
+                "Enter your Master Password:", "Unlock", Teal, "unlock", true);
             if (string.IsNullOrEmpty(secret)) return;
 
             ShowBanner("Verifying credentials...", false);
@@ -3230,7 +3230,7 @@ namespace FocusGuardApp
                     return;
                 }
                 secret = ShowApprovalDialog("Uninstall FocusGuard?",
-                    "This removes FocusGuardService, policies, hosts blocks, and shortcuts. Enter Master Password or Recovery Code:",
+                    "This removes FocusGuardService, policies, hosts blocks, and shortcuts. Enter your Master Password:",
                     "Confirm Uninstall", Red, "uninstall", true);
                 if (string.IsNullOrEmpty(secret)) return;
             }
@@ -3846,8 +3846,8 @@ namespace FocusGuardApp
                 if (partnerMode)
                 {
                     effectivePrompt = emReady
-                        ? ("Partner Lock active (" + partnerName + " via " + providerLabel + "), 72h Emergency Escape READY. Request a 6-digit code or enter Master Password / Recovery Code:")
-                        : ("Partner Lock active (" + partnerName + " via " + providerLabel + "). Send a 6-digit code to your partner on " + providerLabel + ", then enter it below (or use Recovery Code):");
+                        ? ("Partner Lock active (" + partnerName + " via " + providerLabel + "), 72h Emergency Escape READY. Request a 6-digit code or enter Master Password:")
+                        : ("Partner Lock active (" + partnerName + " via " + providerLabel + "). Send a 6-digit code to your partner on " + providerLabel + ", then enter it below:");
                 }
 
                 var lbl = MakeMuted(effectivePrompt, 18, 14, 404);

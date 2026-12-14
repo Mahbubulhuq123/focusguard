@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createDefaultConfig, hashSecret, generateRecoveryCode, saveConfig } = require('../daemon/config');
+const { createDefaultConfig, hashSecret, saveConfig } = require('../daemon/config');
 const { createServer } = require('../daemon/server');
 const { compareSemver, isAllowedReleaseDownloadUrl, checkGithubUpdate, BROWSER_POLICY_CONFIG } = require('../daemon/enforcer');
 
@@ -14,12 +14,12 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-srv-test-'));
   const secretKey = crypto.randomBytes(32).toString('hex');
   const heartbeatToken = crypto.randomBytes(16).toString('hex');
-  const recoveryCode = generateRecoveryCode();
+  const legacyRecoveryCode = '2H55-BXKX-9LKD-F66T-6C57-55MN';
 
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(recoveryCode),
+    recoveryHash: hashSecret(legacyRecoveryCode),
     heartbeatToken,
     uninstallProtectionEnabled: true
   });
@@ -99,7 +99,14 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
     });
     assert.equal(unauthPut.status, 401);
 
-    // 5. Login with Master Password unlocks config editing & stopping focus
+    // 5. Legacy Recovery Code is REJECTED; login with Master Password unlocks config editing & stopping focus
+    const legacyLoginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: legacyRecoveryCode })
+    });
+    assert.equal(legacyLoginRes.status, 401);
+
     const loginRes = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -141,7 +148,7 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
     assert.equal(okUpd.status, 200);
     assert.equal((await okUpd.json()).prepared, true);
 
-    // 7. Uninstall rejects wrong password, succeeds in dryRun with Recovery Code
+    // 7. Uninstall rejects wrong password and legacy Recovery Code, succeeds in dryRun with Master Password
     const badUninst = await fetch(`${base}/api/uninstall`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -149,13 +156,20 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
     });
     assert.equal(badUninst.status, 401);
 
+    const legacyUninst = await fetch(`${base}/api/uninstall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: legacyRecoveryCode })
+    });
+    assert.equal(legacyUninst.status, 401);
+
     const okUninst = await fetch(`${base}/api/uninstall`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: recoveryCode })
+      body: JSON.stringify({ password: 'MasterPass!2026' })
     });
     assert.equal(okUninst.status, 200);
-    assert.equal((await okUninst.json()).method, 'recovery');
+    assert.equal((await okUninst.json()).method, 'password');
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -166,7 +180,7 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-partner-test-'));
   const secretKey = crypto.randomBytes(32).toString('hex');
   const heartbeatToken = crypto.randomBytes(16).toString('hex');
-  const recoveryCode = generateRecoveryCode();
+  const legacyRecoveryCode = '2H55-BXKX-9LKD-F66T-6C57-55MN';
   const fakeBotToken = '123456789:AAH_testPartnerBotToken_987654321';
   // Local 2026-11-10 10:00 AM — outside 21:00-23:30 Night Study and day 13-19 ranges in every timezone
   let now = new Date(2026, 10, 10, 10, 0, 0).getTime();
@@ -175,7 +189,7 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(recoveryCode),
+    recoveryHash: hashSecret(legacyRecoveryCode),
     heartbeatToken,
     uninstallProtectionEnabled: true
   });
@@ -240,14 +254,16 @@ test('daemon Accountability Partner enforces Telegram OTP, protects bot token, a
     assert.equal(fs.readFileSync(path.join(tmpDir, 'partner.key'), 'utf8'), fakeBotToken);
     assert.equal(fs.readFileSync(path.join(tmpDir, 'config.json'), 'utf8').includes(fakeBotToken), false);
 
-    // 5. Master Password is now REJECTED for login and uninstall
+    // 5. Master Password and legacy Recovery Code are now REJECTED for login and uninstall
     for (const endpoint of ['/api/auth/login', '/api/uninstall']) {
-      const r = await fetch(`${base}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: 'MasterPass!2026' })
-      });
-      assert.equal(r.status, 401, `${endpoint} must reject Master Password when Partner Lock is active`);
+      for (const secret of ['MasterPass!2026', legacyRecoveryCode]) {
+        const r = await fetch(`${base}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: secret })
+        });
+        assert.equal(r.status, 401, `${endpoint} must reject non-OTP secret when Partner Lock is active`);
+      }
     }
 
     // 5b. Adding schedules (weekly + date_range), usage lockouts, blocked sites, YouTube channels, and running software updates work WITHOUT Partner OTP
@@ -506,7 +522,6 @@ test('daemon supports Email OTP (Resend, Brevo, SMTP), protects API key, and swi
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-email-test-'));
   const secretKey = crypto.randomBytes(32).toString('hex');
   const heartbeatToken = crypto.randomBytes(16).toString('hex');
-  const recoveryCode = generateRecoveryCode();
   const fakeResendKey = 're_testFocusGuardKey_1234567890';
   const fakeBrevoKey = 'xkeysib-1234567890abcdef1234567890';
   const fakeTgToken = '987654321:AAH_testSwitchTelegramToken_12345';
@@ -517,7 +532,6 @@ test('daemon supports Email OTP (Resend, Brevo, SMTP), protects API key, and swi
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(recoveryCode),
     heartbeatToken,
     uninstallProtectionEnabled: true
   });
@@ -698,14 +712,12 @@ test('daemon zero-setup managed Email & Telegram relay requires unlocking with a
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-managed-test-'));
   const secretKey = crypto.randomBytes(32).toString('hex');
   const heartbeatToken = crypto.randomBytes(16).toString('hex');
-  const recoveryCode = generateRecoveryCode();
   let now = 1_700_000_000_000;
   const relaySent = [];
 
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   const cfg = createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(recoveryCode),
     heartbeatToken,
     uninstallProtectionEnabled: true
   });
@@ -982,7 +994,6 @@ test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub relea
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   saveConfig(tmpDir, createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken
   }), secretKey);
 
@@ -1044,7 +1055,6 @@ test('uninstall protection starts OFF by default, locks when enabled, and unlock
 
   const cfg = createDefaultConfig({
     passwordHash: '',
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken
   });
   assert.equal(cfg.uninstallProtectionEnabled, false);
@@ -1145,7 +1155,6 @@ test('POST /api/maintenance/self-update returns 409 while updating.lock is activ
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   saveConfig(tmpDir, createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken
   }), secretKey);
 
@@ -1192,7 +1201,6 @@ test('per-schedule and per-lockout website selection enforces effectiveBlockedDo
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   saveConfig(tmpDir, createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken
   }), secretKey);
 
@@ -1279,7 +1287,6 @@ test('daemon auto-deletes expired one-time schedules on /api/status, rejects pas
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   saveConfig(tmpDir, createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken
   }), secretKey);
 
@@ -1368,7 +1375,6 @@ test('browser policies keep //extensions unlocked and POST /api/youtube/subscrip
   fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
   saveConfig(tmpDir, createDefaultConfig({
     passwordHash: hashSecret('MasterPass!2026'),
-    recoveryHash: hashSecret(generateRecoveryCode()),
     heartbeatToken,
     uninstallProtectionEnabled: true
   }), secretKey);

@@ -10,7 +10,6 @@ const {
   saveConfig,
   verifySecret,
   hashSecret,
-  normalizeRecoveryInput,
   sanitizeDomainList,
   validateConfigUpdate
 } = require('./config');
@@ -453,11 +452,8 @@ function createServer({
     return token;
   }
 
-  function verifyMasterOrRecovery(secret) {
-    const cfg = stateCache.config;
-    if (verifySecret(secret, cfg.passwordHash)) return 'password';
-    if (verifySecret(normalizeRecoveryInput(secret), cfg.recoveryHash)) return 'recovery';
-    return null;
+  function verifyMasterPassword(secret) {
+    return verifySecret(secret, stateCache.config.passwordHash) ? 'password' : null;
   }
 
   function verifyHeartbeatToken(req) {
@@ -494,12 +490,11 @@ function createServer({
     const cfg = stateCache.config;
     const p = cfg.partner || {};
     if (!p.enabled) {
-      return verifyMasterOrRecovery(secret);
+      return verifyMasterPassword(secret);
     }
-    // Accountability Partner Lock active: accept Partner 6-digit OTP, Recovery Code, or elapsed 72h Emergency Escape + Password.
+    // Accountability Partner Lock active: accept Partner 6-digit OTP or elapsed 72h Emergency Escape + Password.
     const otpCheck = otpManager.verify(purpose, secret);
     if (otpCheck.ok) return 'partner_otp';
-    if (verifySecret(normalizeRecoveryInput(secret), cfg.recoveryHash)) return 'recovery';
     const emergencyUnlockAt = Number(p.emergencyUnlockAt || 0);
     if (emergencyUnlockAt > 0 && nowFn() >= emergencyUnlockAt && !clockGuard.tampered) {
       if (verifySecret(secret, cfg.passwordHash)) return 'emergency_password';
@@ -1011,7 +1006,7 @@ function createServer({
           const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
           const msg = p.enabled
             ? `Accountability Partner lock is active. Request a 6-digit ${pLabel} code from your partner.`
-            : 'Incorrect Master Password or Recovery Code';
+            : 'Incorrect Master Password';
           return sendJson(res, 401, { error: msg });
         }
         authRate.failures = 0;
@@ -1089,12 +1084,12 @@ function createServer({
 
       if (req.method === 'POST' && pathname === '/api/maintenance/prepare-update') {
         const body = await readJsonBody(req);
-        // Software updates never require Accountability Partner OTP: authorize via local token.json OR Master Password / Recovery Code.
+        // Software updates never require Accountability Partner OTP: authorize via local token.json OR Master Password.
         let method = null;
         if (verifyHeartbeatToken(req)) {
           method = 'local_token';
         } else {
-          method = verifyMasterOrRecovery(String(body.password || '')) ||
+          method = verifyMasterPassword(String(body.password || '')) ||
             verifyProtectedAction('update', String(body.password || ''));
         }
         if (!method) {
@@ -1109,7 +1104,7 @@ function createServer({
         });
       }
 
-      // Uninstall authenticates directly with Partner OTP (when enabled) or Master Password / Recovery Code.
+      // Uninstall authenticates directly with Partner OTP (when enabled) or Master Password.
       // When Uninstall Protection is OFF (default on fresh installs), uninstalling is allowed immediately.
       if (req.method === 'POST' && pathname === '/api/uninstall') {
         const body = await readJsonBody(req);
@@ -1120,8 +1115,8 @@ function createServer({
             const p = stateCache.config.partner || {};
             const pLabel = providerDisplayName(p.provider === 'email' ? 'email' : 'telegram');
             const msg = p.enabled
-              ? `Partner 6-digit ${pLabel} approval code (or Recovery Code) required to uninstall`
-              : 'Valid Master Password or Recovery Code required to uninstall';
+              ? `Partner 6-digit ${pLabel} approval code required to uninstall`
+              : 'Valid Master Password required to uninstall';
             return sendJson(res, 401, { error: msg });
           }
           firePartnerAlert(
@@ -1479,9 +1474,9 @@ function createServer({
 
       if (req.method === 'POST' && pathname === '/api/auth/change-password') {
         const body = await readJsonBody(req);
-        const curOk = verifyMasterOrRecovery(String(body.currentPassword || ''));
+        const curOk = verifyMasterPassword(String(body.currentPassword || ''));
         if (!curOk) {
-          return sendJson(res, 401, { error: 'Current Master Password or Recovery Code is incorrect' });
+          return sendJson(res, 401, { error: 'Current Master Password is incorrect' });
         }
         const nextPass = String(body.newPassword || '');
         if (nextPass.length < 8) {

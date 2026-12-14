@@ -80,7 +80,7 @@ html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 40px 24px 28px;
+  padding: 24px 20px;
   background: var(--fg-bg);
   color: var(--fg-fg);
   font-family: "Inter", system-ui, -apple-system, sans-serif;
@@ -108,7 +108,7 @@ html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
   background: var(--fg-card);
   border: 1px solid var(--fg-border);
   border-radius: 12px;
-  padding: 28px;
+  padding: 24px;
   box-sizing: border-box;
 }
 
@@ -223,7 +223,7 @@ html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  max-height: 220px;
+  max-height: 190px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -263,7 +263,7 @@ html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 20px;
+  margin: 0 0 18px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,7 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   hashSecret,
-  generateRecoveryCode,
   createDefaultConfig,
   saveConfig,
   getPaths
@@ -25,11 +24,9 @@ function main() {
 
   const secretKey = crypto.randomBytes(32).toString('hex');
   const heartbeatToken = crypto.randomBytes(32).toString('hex');
-  const recoveryCode = generateRecoveryCode();
 
   const cfg = createDefaultConfig({
     passwordHash: password.length >= 8 ? hashSecret(password) : '',
-    recoveryHash: hashSecret(recoveryCode),
     heartbeatToken,
     uninstallProtectionEnabled: false
   });
@@ -38,8 +35,7 @@ function main() {
   fs.writeFileSync(paths.tokenPath, JSON.stringify({ heartbeatToken }, null, 2), 'utf8');
   saveConfig(dataDir, cfg, secretKey);
 
-  // Print only the recovery code to stdout so install.ps1 can display it prominently once.
-  console.log(recoveryCode);
+  console.log('OK');
 }
 
 main();

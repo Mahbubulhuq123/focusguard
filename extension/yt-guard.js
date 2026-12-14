@@ -143,6 +143,21 @@
       panel.append(box);
     }
 
+    if (showHomeButton) {
+      const actions = document.createElement('div');
+      actions.className = 'fg-actions';
+      const backBtn = document.createElement('a');
+      backBtn.className = 'fg-btn';
+      backBtn.href = 'https://www.youtube.com/';
+      backBtn.textContent = 'Back to YouTube Home';
+      backBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        window.location.assign('https://www.youtube.com/');
+      });
+      actions.append(backBtn);
+      panel.append(actions);
+    }
+
     const yt = currentStatus?.youtube || {};
     if (showHubSearch && yt.allowSearch !== false) {
       const form = document.createElement('form');
@@ -194,17 +209,6 @@
         }
       }
       panel.append(grid);
-    }
-
-    if (showHomeButton) {
-      const actions = document.createElement('div');
-      actions.className = 'fg-actions';
-      const backBtn = document.createElement('a');
-      backBtn.className = 'fg-btn';
-      backBtn.href = 'https://www.youtube.com/';
-      backBtn.textContent = 'Back to YouTube Home';
-      actions.append(backBtn);
-      panel.append(actions);
     }
 
     root.append(panel);

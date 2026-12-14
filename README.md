@@ -6,7 +6,7 @@ Free, open-source, zero-dependency Windows 10/11 study & work blocker inspired b
 
 1. Make sure **Node.js 18+ LTS** is installed ([nodejs.org](https://nodejs.org/)).
 2. Download `FocusGuard-Windows-v1.3.1.zip` from the GitHub **Releases** page and extract it.
-3. Double-click **`Install-FocusGuard.cmd`** (approves UAC Administrator elevation) — installs in 1 click with **Uninstall Protection OFF by default** and prints a backup 24-character Emergency Recovery Code.
+3. Double-click **`Install-FocusGuard.cmd`** (approves UAC Administrator elevation) — installs in 1 click with **Uninstall Protection OFF by default**.
 4. In **Brave** (`brave://extensions`), **Edge** (`edge://extensions`), and **Chrome** (`chrome://extensions`), turn on **Developer mode** → click **Load unpacked** → select `C:\ProgramData\FocusGuard\extension`.
 5. Open the **FocusGuard** desktop app (from Desktop, Start Menu, or System Tray), confirm green **Online** heartbeat badges, and optionally turn ON **Uninstall Protection** in **Shield & System**.
 
@@ -17,7 +17,7 @@ Uninstall Protection starts **OFF by default** on both Windows and Android so fr
 1. Open **Shield & System → Uninstall & Settings Protection** and click **Enable Uninstall Protection**.
 2. Confirm the **10-second "Are You Sure?"** prompt.
 3. Pick your protection type:
-   - **Master Password (Local Offline):** Unlock settings and uninstall using your Master Password (or Emergency Recovery Code).
+   - **Master Password (Local Offline):** Unlock settings and uninstall using your Master Password.
    - **Telegram Accountability Partner (Zero-Setup 1-Click Invite Link):** Click **Generate Partner Invite Link**, share with your partner to tap **Start**, then verify the 6-digit code — no `@BotFather` or API keys needed.
    - **Email Accountability Partner (Zero-Setup):** Enter your partner's email address once and confirm with the 6-digit code — no SMTP passwords or API keys needed.
 
@@ -25,7 +25,7 @@ Uninstall Protection starts **OFF by default** on both Windows and Android so fr
 - **Switching protection modes requires active unlock:** Once Telegram, Email, or Master Password protection is active, changing to a different protection mode (or disabling partner lock) requires unlocking with the **currently active** mode first.
 - **Unlock-free daily usage:** Adding new schedules, blocked sites, YouTube channels, lockouts, and updating FocusGuard work without bothering your partner.
 - **Protected actions:** Deleting or pausing schedules/lockouts, removing blocked sites or YouTube channels, loosening rules, changing protection mode, and uninstalling strictly require unlock (plus automatic tamper/uninstall partner alerts).
-- **Safety net:** Your 24-character Emergency Recovery Code and a **72-hour Emergency Escape** countdown (which immediately alerts your partner) prevent permanent lockout.
+- **Safety net:** A **72-hour Emergency Escape** countdown (which immediately alerts your partner) prevents permanent lockout.
 - **Advanced / Self-Hosted:** You can also expand **Advanced** in FocusGuard to use your own Telegram Bot Token, Resend API, Brevo API, Gmail/Yahoo SMTP, or self-host the free Cloudflare Worker Relay ([relay/README.md](relay/README.md)).
 
 ## Core Features
@@ -76,7 +76,7 @@ All schedules, blocked sites, YouTube channels, usage logs, and local keys stay 
 
 ## Emergency Recovery
 
-If you lose both your active unlock method and Emergency Recovery Code, boot Windows into **Safe Mode**, stop/delete `FocusGuardService`, remove `C:\ProgramData\FocusGuard` and `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\FocusGuard`, clear the FocusGuard block from `C:\Windows\System32\drivers\etc\hosts`, and delete `HKLM\SOFTWARE\Policies\{Google\Chrome,BraveSoftware\Brave,Microsoft\Edge}` plus `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\FocusGuard`.
+If you lose access to your active unlock method, boot Windows into **Safe Mode**, stop/delete `FocusGuardService`, remove `C:\ProgramData\FocusGuard` and `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\FocusGuard`, clear the FocusGuard block from `C:\Windows\System32\drivers\etc\hosts`, and delete `HKLM\SOFTWARE\Policies\{Google\Chrome,BraveSoftware\Brave,Microsoft\Edge}` plus `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\FocusGuard`.
 
 ## License
 

@@ -158,6 +158,15 @@ async function sendHeartbeat() {
     });
     await syncBlockingRules(status);
     await updateBadge(status, true);
+    const extVersion = chrome.runtime.getManifest?.().version || '';
+    if (status && status.version && extVersion && status.version !== extVersion) {
+      const { lastAutoReloadForVersion = '' } = await chrome.storage.local.get('lastAutoReloadForVersion');
+      if (lastAutoReloadForVersion !== status.version) {
+        await chrome.storage.local.set({ lastAutoReloadForVersion: status.version });
+        chrome.runtime.reload();
+        return { daemonOnline: true, status };
+      }
+    }
     return { daemonOnline: true, status };
   } catch {
     const { status = null } = await chrome.storage.local.get('status');

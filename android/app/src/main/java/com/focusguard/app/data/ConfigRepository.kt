@@ -123,23 +123,18 @@ class ConfigRepository private constructor(context: Context) {
         }
     }
 
-    /** Step 1 of onboarding: sets Master Password and returns one-time 24-char Recovery Code. */
-    fun initializeMasterPassword(password: String): String {
+    /** Sets Master Password and unlocks the current session. */
+    fun initializeMasterPassword(password: String) {
         require(password.length >= 8) { "Master Password must be at least 8 characters." }
         val passHashed = SecurityManager.hashSecret(password)
-        val recoveryCode = SecurityManager.generateRecoveryCode()
-        val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(recoveryCode))
         val cur = _config.value
         save(
             cur.copy(
                 passwordHash = passHashed.hashHex,
-                passwordSalt = passHashed.saltHex,
-                recoveryHash = recHashed.hashHex,
-                recoverySalt = recHashed.saltHex
+                passwordSalt = passHashed.saltHex
             )
         )
         markUnlocked()
-        return recoveryCode
     }
 
     fun completeQuickOnboarding() {
@@ -153,8 +148,8 @@ class ConfigRepository private constructor(context: Context) {
         lockNow()
     }
 
-    /** Activates Uninstall Protection with Master Password. Returns a newly generated Recovery Code if none existed. */
-    fun enableMasterPasswordProtection(password: String): String {
+    /** Activates Uninstall Protection with Master Password. */
+    fun enableMasterPasswordProtection(password: String) {
         val cur = _config.value
         if (cur.uninstallProtectionEnabled) requireUnlocked()
         val rawPass = password.trim()
@@ -172,15 +167,6 @@ class ConfigRepository private constructor(context: Context) {
             nextPassHash = cur.passwordHash
             nextPassSalt = cur.passwordSalt
         }
-        var newRecoveryCode = ""
-        var nextRecHash = cur.recoveryHash
-        var nextRecSalt = cur.recoverySalt
-        if (nextRecHash.isBlank() || nextRecSalt.isBlank()) {
-            newRecoveryCode = SecurityManager.generateRecoveryCode()
-            val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(newRecoveryCode))
-            nextRecHash = recHashed.hashHex
-            nextRecSalt = recHashed.saltHex
-        }
         if (cur.partner.isPartnerActive()) sendAlertAsync("disabled")
         save(
             cur.copy(
@@ -189,8 +175,6 @@ class ConfigRepository private constructor(context: Context) {
                 protectionLocked = true,
                 passwordHash = nextPassHash,
                 passwordSalt = nextPassSalt,
-                recoveryHash = nextRecHash,
-                recoverySalt = nextRecSalt,
                 partner = PartnerConfig(
                     mode = ProtectionMode.MASTER_PASSWORD,
                     relayUrl = cur.partner.relayUrl
@@ -198,7 +182,6 @@ class ConfigRepository private constructor(context: Context) {
             )
         )
         lockNow()
-        return newRecoveryCode
     }
 
     /** Turns Uninstall Protection OFF completely (requires active unlock). */
@@ -245,17 +228,9 @@ class ConfigRepository private constructor(context: Context) {
         return "6-digit code sent to $masked (valid 5 min)."
     }
 
-    /** Unlocks settings using the CURRENTLY ACTIVE protection mode (or Emergency Recovery Code). */
-    fun unlock(secretInput: String, useRecoveryCode: Boolean = false): String {
+    /** Unlocks settings using the CURRENTLY ACTIVE protection mode. */
+    fun unlock(secretInput: String): String {
         val cfg = _config.value
-        if (useRecoveryCode) {
-            val norm = SecurityManager.normalizeRecoveryInput(secretInput)
-            if (!SecurityManager.verifySecret(norm, cfg.recoveryHash, cfg.recoverySalt)) {
-                throw SecurityException("Invalid Emergency Recovery Code.")
-            }
-            markUnlocked()
-            return "Unlocked with Emergency Recovery Code."
-        }
         if (cfg.partner.isPartnerActive()) {
             val res = otpManager.verify("unlock", secretInput)
             if (!res.ok) throw SecurityException(res.error)
@@ -303,30 +278,19 @@ class ConfigRepository private constructor(context: Context) {
         return "6-digit verification code sent to ${if (mode == ProtectionMode.EMAIL) SecurityManager.maskEmail(cleanTarget) else partnerName}."
     }
 
-    /** Confirms 6-digit setup code and activates the new Partner Protection mode. Returns Recovery Code if newly created. */
-    fun confirmPartnerSetup(code: String): String {
+    /** Confirms 6-digit setup code and activates the new Partner Protection mode. */
+    fun confirmPartnerSetup(code: String) {
         requireUnlocked()
         val pending = pendingPartnerSetup ?: throw IllegalStateException("Send a setup code first.")
         val verified = otpManager.verify("setup", code)
         if (!verified.ok) throw SecurityException(verified.error)
         val cur = _config.value
         val wasOff = !cur.uninstallProtectionEnabled
-        var newRecoveryCode = ""
-        var nextRecHash = cur.recoveryHash
-        var nextRecSalt = cur.recoverySalt
-        if (nextRecHash.isBlank() || nextRecSalt.isBlank()) {
-            newRecoveryCode = SecurityManager.generateRecoveryCode()
-            val recHashed = SecurityManager.hashSecret(SecurityManager.normalizeRecoveryInput(newRecoveryCode))
-            nextRecHash = recHashed.hashHex
-            nextRecSalt = recHashed.saltHex
-        }
         save(
             cur.copy(
                 setupCompleted = true,
                 uninstallProtectionEnabled = true,
                 protectionLocked = true,
-                recoveryHash = nextRecHash,
-                recoverySalt = nextRecSalt,
                 partner = PartnerConfig(
                     mode = pending.mode,
                     partnerName = pending.partnerName,
@@ -341,7 +305,6 @@ class ConfigRepository private constructor(context: Context) {
         pendingPartnerSetup = null
         if (wasOff) lockNow()
         sendAlertAsync("setup_complete")
-        return newRecoveryCode
     }
 
     /** Switches protection mode back to Master Password (requires active unlock!). */

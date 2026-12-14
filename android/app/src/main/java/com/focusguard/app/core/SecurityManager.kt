@@ -9,7 +9,6 @@ object SecurityManager {
 
     private const val ITERATIONS = 100_000
     private const val KEY_LENGTH_BITS = 256
-    private const val RECOVERY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
     private val secureRandom = SecureRandom()
 
     data class HashedSecret(val hashHex: String, val saltHex: String)
@@ -35,20 +34,6 @@ object SecurityManager {
             expectedHashHex.toByteArray(Charsets.UTF_8)
         )
     }
-
-    fun generateRecoveryCode(): String {
-        val sb = StringBuilder()
-        for (group in 0 until 6) {
-            if (group > 0) sb.append('-')
-            for (c in 0 until 4) {
-                sb.append(RECOVERY_ALPHABET[secureRandom.nextInt(RECOVERY_ALPHABET.length)])
-            }
-        }
-        return sb.toString()
-    }
-
-    fun normalizeRecoveryInput(raw: String): String =
-        raw.trim().uppercase().replace(" ", "")
 
     fun maskEmail(email: String): String {
         val clean = email.trim()
