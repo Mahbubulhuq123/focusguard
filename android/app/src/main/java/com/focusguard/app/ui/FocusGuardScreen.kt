@@ -2113,7 +2113,7 @@ private fun AreYouSureDialog(
     title: String,
     message: String,
     confirmText: String = "Yes, I'm Sure — Continue",
-    cancelText: String = "Stay Focused",
+    cancelText: String = "No",
     positiveConfirm: Boolean = false,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
@@ -2147,8 +2147,7 @@ private fun AreYouSureDialog(
                 Text(message, color = FgMuted, fontSize = 13.sp)
                 Text(
                     if (secondsLeft > 0) "Pause ${secondsLeft}s to make sure you really want to continue."
-                    else if (positiveConfirm) "Countdown finished. Continue, or tap $cancelText to cancel."
-                    else "Countdown finished. Continue, or stay focused.",
+                    else "Countdown finished. Continue, or tap $cancelText to cancel.",
                     color = if (secondsLeft > 0) FgAmber else FgTeal,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp
