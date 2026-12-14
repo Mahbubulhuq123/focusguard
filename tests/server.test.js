@@ -1203,3 +1203,88 @@ test('per-schedule and per-lockout website selection enforces effectiveBlockedDo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('daemon auto-deletes expired one-time schedules on /api/status, rejects past schedules, and skips pruning on clock tamper', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-prune-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken
+  }), secretKey);
+
+  // Start at Dec 14, 2026 10:00 AM local time
+  let fakeNow = new Date(2026, 11, 14, 10, 0, 0).getTime();
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true, nowFn: () => fakeNow });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    // 1. Adding an already-expired one-time schedule is rejected with HTTP 400
+    const pastRes = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Already Passed',
+        type: 'date_range',
+        startDate: '2026-12-14',
+        endDate: '2026-12-14',
+        start: '08:00',
+        end: '09:30',
+        days: []
+      })
+    });
+    assert.equal(pastRes.status, 400);
+
+    // 2. Add an active one-time schedule (10:00 -> 11:00) and a monthly repeating schedule
+    const addOne = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'One-Time Quiz Prep',
+        type: 'date_range',
+        startDate: '2026-12-14',
+        endDate: '2026-12-14',
+        repeatMonthly: false,
+        start: '10:00',
+        end: '11:00',
+        days: []
+      })
+    });
+    assert.equal(addOne.status, 200);
+    assert.ok((await addOne.json()).schedules.some((s) => s.name === 'One-Time Quiz Prep'));
+
+    const addMonthly = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Monthly Review',
+        type: 'date_range',
+        startDate: '2026-12-14',
+        endDate: '2026-12-14',
+        repeatMonthly: true,
+        start: '10:00',
+        end: '11:00',
+        days: []
+      })
+    });
+    assert.equal(addMonthly.status, 200);
+
+    // 3. If clock tamper is active, advancing fakeNow past 11:00 MUST NOT auto-delete the one-time schedule
+    app.clockGuard.tampered = true;
+    fakeNow = new Date(2026, 11, 14, 11, 5, 0).getTime();
+    const stTampered = await (await fetch(`${base}/api/status`)).json();
+    assert.ok(stTampered.schedules.some((s) => s.name === 'One-Time Quiz Prep'));
+
+    // 4. Clear tamper -> /api/status immediately auto-deletes expired one-time schedule while keeping weekly & monthly
+    app.clockGuard.clearTamper();
+    const stPruned = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(stPruned.schedules.some((s) => s.name === 'One-Time Quiz Prep'), false);
+    assert.equal(stPruned.schedules.some((s) => s.name === 'Monthly Review'), true);
+    assert.equal(stPruned.schedules.some((s) => s.id === 'weekday-study'), true);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

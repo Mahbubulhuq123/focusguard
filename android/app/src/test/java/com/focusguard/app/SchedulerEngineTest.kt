@@ -168,4 +168,64 @@ class SchedulerEngineTest {
         assertEquals(setOf("com.instagram.android", "com.facebook.katana"), stAll.effectiveBlockedPackages.toSet())
         assertEquals(setOf("facebook.com", "reddit.com"), stAll.effectiveBlockedDomains.toSet())
     }
+
+    @Test
+    fun oneTimeSchedulesAndUsageRulesExpireWhileRepeatingRulesStayActive() {
+        val daytimeOneTime = ScheduleRule(
+            name = "Dec 14 Morning",
+            type = ScheduleType.DATE_RANGE,
+            startDate = "2026-12-14",
+            endDate = "2026-12-14",
+            repeatMonthly = false,
+            startMinute = 10 * 60,
+            endMinute = 13 * 60
+        )
+        val overnightOneTime = ScheduleRule(
+            name = "Dec 14 Overnight",
+            type = ScheduleType.DATE_RANGE,
+            startDate = "2026-12-14",
+            endDate = "2026-12-14",
+            repeatMonthly = false,
+            startMinute = 22 * 60,
+            endMinute = 2 * 60
+        )
+        val weekly = ScheduleRule(
+            name = "Weekly",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1, 2, 3, 4, 5),
+            startMinute = 9 * 60,
+            endMinute = 17 * 60
+        )
+        val monthly = ScheduleRule(
+            name = "Monthly Repeat",
+            type = ScheduleType.DATE_RANGE,
+            startDate = "2026-12-13",
+            endDate = "2026-12-14",
+            repeatMonthly = true,
+            startMinute = 10 * 60,
+            endMinute = 13 * 60
+        )
+        val oneTimeUsage = UsageLockoutRule(
+            name = "Dec 14 Cap",
+            activeMode = ActiveMode.DATE_RANGE,
+            startDate = "2026-12-14",
+            endDate = "2026-12-14",
+            repeatMonthly = false
+        )
+        val monthlyUsage = oneTimeUsage.copy(name = "Monthly Cap", repeatMonthly = true)
+
+        assertFalse(SchedulerEngine.isScheduleExpired(daytimeOneTime, ms(2026, 12, 14, 12, 59), utc))
+        assertTrue(SchedulerEngine.isScheduleExpired(daytimeOneTime, ms(2026, 12, 14, 13, 0), utc))
+
+        assertFalse(SchedulerEngine.isScheduleExpired(overnightOneTime, ms(2026, 12, 14, 23, 30), utc))
+        assertFalse(SchedulerEngine.isScheduleExpired(overnightOneTime, ms(2026, 12, 15, 1, 59), utc))
+        assertTrue(SchedulerEngine.isScheduleExpired(overnightOneTime, ms(2026, 12, 15, 2, 0), utc))
+
+        assertFalse(SchedulerEngine.isScheduleExpired(weekly, ms(2027, 6, 1, 12, 0), utc))
+        assertFalse(SchedulerEngine.isScheduleExpired(monthly, ms(2027, 6, 1, 12, 0), utc))
+
+        assertFalse(SchedulerEngine.isUsageRuleExpired(oneTimeUsage, ms(2026, 12, 14, 23, 59), utc))
+        assertTrue(SchedulerEngine.isUsageRuleExpired(oneTimeUsage, ms(2026, 12, 15, 0, 0), utc))
+        assertFalse(SchedulerEngine.isUsageRuleExpired(monthlyUsage, ms(2027, 6, 1, 0, 0), utc))
+    }
 }

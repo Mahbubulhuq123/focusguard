@@ -16,9 +16,9 @@ class UpdateCheckerTest {
 
     @Test
     fun semverComparisonAndDownloadUrlAllowlistWork() {
-        assertEquals(1, UpdateChecker.compareSemver("v1.5.0", "1.4.1"))
-        assertEquals(0, UpdateChecker.compareSemver("v1.4.1", "1.4.1"))
-        assertEquals(-1, UpdateChecker.compareSemver("1.4.0", "1.4.1"))
+        assertEquals(1, UpdateChecker.compareSemver("v1.5.0", "1.4.2"))
+        assertEquals(0, UpdateChecker.compareSemver("v1.4.2", "1.4.2"))
+        assertEquals(-1, UpdateChecker.compareSemver("1.4.1", "1.4.2"))
 
         assertTrue(UpdateChecker.isAllowedDownloadUrl("https://github.com/Mahbubulhuq123/focusguard/releases/download/v1.2.0/FocusGuard-Android-v1.2.0-universal.apk"))
         assertTrue(UpdateChecker.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/apk"))

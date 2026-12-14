@@ -162,12 +162,14 @@ fun FocusGuardRoot(
     }
 
     LaunchedEffect(Unit) {
+        repo.pruneExpiredRules()
         withContext(Dispatchers.IO) {
             runCatching { UpdateChecker.checkLatestRelease() }.getOrNull()
         }?.let { updateInfo = it }
         while (true) {
             delay(15_000)
             tick++
+            repo.pruneExpiredRules()
             repo.isUnlockedNow()
         }
     }
@@ -1054,26 +1056,29 @@ private fun SchedulesTab(
                         LocalDate.parse(startDate.trim())
                         if (endDate.isNotBlank()) LocalDate.parse(endDate.trim())
                     }
-                    repo.addSchedule(
-                        ScheduleRule(
-                            name = name.ifBlank { "Study Window" },
-                            type = type,
-                            days = days,
-                            startDate = startDate.trim(),
-                            endDate = endDate.trim().ifBlank { startDate.trim() },
-                            repeatMonthly = repeatMonthly,
-                            startMinute = sm,
-                            endMinute = em,
-                            customTargets = schedCustomTargets,
-                            blockedDomains = if (schedCustomTargets) schedSelectedDomains else emptyList(),
-                            blockedPackages = if (schedCustomTargets) schedSelectedPackages else emptyList()
-                        )
+                    val newRule = ScheduleRule(
+                        name = name.ifBlank { "Study Window" },
+                        type = type,
+                        days = days,
+                        startDate = startDate.trim(),
+                        endDate = endDate.trim().ifBlank { startDate.trim() },
+                        repeatMonthly = repeatMonthly,
+                        startMinute = sm,
+                        endMinute = em,
+                        customTargets = schedCustomTargets,
+                        blockedDomains = if (schedCustomTargets) schedSelectedDomains else emptyList(),
+                        blockedPackages = if (schedCustomTargets) schedSelectedPackages else emptyList()
                     )
-                    name = ""
-                    schedCustomTargets = false
-                    schedSelectedDomains = emptyList()
-                    schedSelectedPackages = emptyList()
-                    onNotify("Schedule added!", false)
+                    if (SchedulerEngine.isScheduleExpired(newRule)) {
+                        onNotify("That schedule's date and end time have already passed.", true)
+                    } else {
+                        repo.addSchedule(newRule)
+                        name = ""
+                        schedCustomTargets = false
+                        schedSelectedDomains = emptyList()
+                        schedSelectedPackages = emptyList()
+                        onNotify("Schedule added!", false)
+                    }
                 }.onFailure { onNotify(it.message ?: "Invalid schedule input.", true) }
             },
             colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),

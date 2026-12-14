@@ -67,8 +67,9 @@ class UsageMonitorService : Service() {
 
     private fun tickUsageAndStatus() {
         val repo = ConfigRepository.getInstance(this)
-        val config = repo.config.value
         val now = System.currentTimeMillis()
+        repo.pruneExpiredRules(now)
+        val config = repo.config.value
 
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         if (usm != null && config.usageLockouts.isNotEmpty()) {

@@ -41,6 +41,70 @@ function toLocalDateKey(date) {
   return `${y}-${m}-${d}`;
 }
 
+function parseLocalDateKey(str) {
+  const m = String(str || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return { y, m: mo, d };
+}
+
+function getScheduleExpirationMs(schedule) {
+  if (!schedule || schedule.type !== 'date_range' || schedule.repeatMonthly) return null;
+  const startKey = String(schedule.startDate || '').trim();
+  const endKey = String(schedule.endDate || startKey).trim();
+  const lastKey = endKey >= startKey ? endKey : startKey;
+  const parsed = parseLocalDateKey(lastKey);
+  if (!parsed) return null;
+  const startMin = parseMinutes(schedule.start);
+  const endMin = parseMinutes(schedule.end);
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) return null;
+  const endH = Math.floor(endMin / 60);
+  const endM = endMin % 60;
+  const extraDay = endMin <= startMin ? 1 : 0;
+  return new Date(parsed.y, parsed.m - 1, parsed.d + extraDay, endH, endM, 0, 0).getTime();
+}
+
+function isScheduleExpired(schedule, nowMs = Date.now()) {
+  const exp = getScheduleExpirationMs(schedule);
+  return exp !== null && nowMs >= exp;
+}
+
+function isUsageRuleExpired(rule, nowMs = Date.now()) {
+  if (!rule || rule.activeMode !== 'date_range' || rule.repeatMonthly) return false;
+  const startKey = String(rule.startDate || '').trim();
+  const endKey = String(rule.endDate || startKey).trim();
+  const lastKey = endKey >= startKey ? endKey : startKey;
+  const parsed = parseLocalDateKey(lastKey);
+  if (!parsed) return false;
+  const nextMidnightMs = new Date(parsed.y, parsed.m - 1, parsed.d + 1, 0, 0, 0, 0).getTime();
+  return nowMs >= nextMidnightMs;
+}
+
+function pruneExpiredConfigRules(config, nowMs = Date.now()) {
+  if (!config || typeof config !== 'object') {
+    return { changed: false, removedSchedules: 0, removedUsageLockouts: 0, config };
+  }
+  const origScheds = Array.isArray(config.schedules) ? config.schedules : [];
+  const nextScheds = origScheds.filter((s) => !isScheduleExpired(s, nowMs));
+  const removedSchedules = origScheds.length - nextScheds.length;
+
+  const origUsage = Array.isArray(config.usageLockouts) ? config.usageLockouts : [];
+  const nextUsage = origUsage.filter((r) => !isUsageRuleExpired(r, nowMs));
+  const removedUsageLockouts = origUsage.length - nextUsage.length;
+
+  const changed = removedSchedules > 0 || removedUsageLockouts > 0;
+  return {
+    changed,
+    removedSchedules,
+    removedUsageLockouts,
+    config: changed ? { ...config, schedules: nextScheds, usageLockouts: nextUsage } : config
+  };
+}
+
 function matchesDateRule(rule, date) {
   if (!rule || !date) return false;
   const mode = rule.type || rule.activeMode || 'always';
@@ -270,6 +334,11 @@ module.exports = {
   NETWORK_DRIFT_TOLERANCE_MS,
   parseMinutes,
   toLocalDateKey,
+  parseLocalDateKey,
+  getScheduleExpirationMs,
+  isScheduleExpired,
+  isUsageRuleExpired,
+  pruneExpiredConfigRules,
   matchesDateRule,
   isTimeInWindow,
   isScheduleActiveAt,

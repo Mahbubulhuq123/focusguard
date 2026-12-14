@@ -143,6 +143,48 @@ object SchedulerEngine {
         }
     }
 
+    fun getScheduleExpirationMs(
+        rule: ScheduleRule,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long? {
+        if (rule.type != ScheduleType.DATE_RANGE || rule.repeatMonthly) return null
+        val start = runCatching { LocalDate.parse(rule.startDate.trim()) }.getOrNull() ?: return null
+        val end = runCatching {
+            if (rule.endDate.isBlank()) start else LocalDate.parse(rule.endDate.trim())
+        }.getOrNull() ?: return null
+        val lastDate = if (start <= end) end else start
+        val overnight = rule.endMinute <= rule.startMinute
+        return if (overnight) {
+            dateTimeMillis(lastDate.plusDays(1), rule.endMinute, zoneId)
+        } else {
+            dateTimeMillis(lastDate, rule.endMinute, zoneId)
+        }
+    }
+
+    fun isScheduleExpired(
+        rule: ScheduleRule,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        val exp = getScheduleExpirationMs(rule, zoneId) ?: return false
+        return nowMs >= exp
+    }
+
+    fun isUsageRuleExpired(
+        rule: UsageLockoutRule,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        if (rule.activeMode != ActiveMode.DATE_RANGE || rule.repeatMonthly) return false
+        val start = runCatching { LocalDate.parse(rule.startDate.trim()) }.getOrNull() ?: return false
+        val end = runCatching {
+            if (rule.endDate.isBlank()) start else LocalDate.parse(rule.endDate.trim())
+        }.getOrNull() ?: return false
+        val lastDate = if (start <= end) end else start
+        val nextDayStartMs = lastDate.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return nowMs >= nextDayStartMs
+    }
+
     private fun matchScheduleWindowEndMs(
         rule: ScheduleRule,
         zdt: ZonedDateTime,

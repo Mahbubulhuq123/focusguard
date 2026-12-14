@@ -5,6 +5,7 @@ import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.OtpManager
 import com.focusguard.app.core.RelayClient
+import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.SecurityManager
 import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.model.PartnerConfig
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
+import java.time.ZoneId
 
 class ConfigRepository private constructor(context: Context) {
 
@@ -55,6 +57,25 @@ class ConfigRepository private constructor(context: Context) {
 
     private val _unlocked = MutableStateFlow(false)
     val unlocked: StateFlow<Boolean> = _unlocked.asStateFlow()
+
+    init {
+        pruneExpiredRules()
+    }
+
+    @Synchronized
+    fun pruneExpiredRules(
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        val cur = _config.value
+        val nextScheds = cur.schedules.filterNot { SchedulerEngine.isScheduleExpired(it, nowMs, zoneId) }
+        val nextUsage = cur.usageLockouts.filterNot { SchedulerEngine.isUsageRuleExpired(it, nowMs, zoneId) }
+        if (nextScheds.size == cur.schedules.size && nextUsage.size == cur.usageLockouts.size) {
+            return false
+        }
+        save(cur.copy(schedules = nextScheds, usageLockouts = nextUsage))
+        return true
+    }
 
     private fun loadFromDisk(): FocusConfig {
         if (!configFile.exists()) return FocusConfig()

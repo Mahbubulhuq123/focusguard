@@ -128,6 +128,7 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private var lastCheckMs = 0L
+    private var lastPruneMs = 0L
     private var lastTamperAlertMs = 0L
     private var lastScanToastMs = 0L
     private var lastBlockTriggeredMs = 0L
@@ -213,7 +214,12 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         // 2. Active Schedule / Lockout Enforcement
-        val status = SchedulerEngine.evaluateActiveState(config, now)
+        if (now - lastPruneMs >= 60_000L) {
+            lastPruneMs = now
+            repo.pruneExpiredRules(now)
+        }
+        val activeConfig = repo.config.value
+        val status = SchedulerEngine.evaluateActiveState(activeConfig, now)
         if (!status.active) return
 
         // 2a. Blocked Distracting Apps (uses active rule's effective target apps)

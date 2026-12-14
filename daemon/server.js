@@ -14,7 +14,7 @@ const {
   sanitizeDomainList,
   validateConfigUpdate
 } = require('./config');
-const { evaluateScheduleState, ClockGuard } = require('./scheduler');
+const { evaluateScheduleState, isScheduleExpired, pruneExpiredConfigRules, ClockGuard } = require('./scheduler');
 const { Enforcer, applyBrowserPolicies, clearBrowserPolicies, hardenAclsAndService, restoreAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, isUpdateInProgress, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
 const { domainMatchesList, UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
@@ -470,10 +470,23 @@ function createServer({
     return [...new Set([...prev, ...next])];
   }
 
+  function pruneExpiredIfSafe() {
+    clockGuard.checkMonotonic();
+    // Never auto-delete schedules while clock or config tampering is detected.
+    if (clockGuard.tampered || stateCache.configTampered) return false;
+    const pruned = pruneExpiredConfigRules(stateCache.config, nowFn());
+    if (pruned.changed) {
+      persistConfig(pruned.config);
+      return true;
+    }
+    return false;
+  }
+
   async function runTick() {
     if (!dryRun) {
       clockGuard.pollNetworkTime().catch(() => {});
     }
+    pruneExpiredIfSafe();
     let sched = getScheduleState();
     let res = await enforcer.tick(stateCache.config, sched);
 
@@ -568,6 +581,7 @@ function createServer({
       }
 
       if (req.method === 'GET' && pathname === '/api/status') {
+        pruneExpiredIfSafe();
         return sendJson(res, 200, buildPublicStatus());
       }
 
@@ -680,6 +694,9 @@ function createServer({
           blockedDomains: Array.isArray(body.blockedDomains) ? body.blockedDomains : [],
           enabled: true
         };
+        if (isScheduleExpired(entry, nowFn())) {
+          return sendJson(res, 400, { error: 'That one-time schedule date and end time have already passed.' });
+        }
         const nextCfg = validateConfigUpdate(
           { schedules: [...(stateCache.config.schedules || []), entry] },
           stateCache.config

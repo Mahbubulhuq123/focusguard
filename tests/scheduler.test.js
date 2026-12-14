@@ -2,7 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluateScheduleState, ClockGuard } = require('../daemon/scheduler');
+const {
+  evaluateScheduleState,
+  isScheduleExpired,
+  isUsageRuleExpired,
+  pruneExpiredConfigRules,
+  ClockGuard
+} = require('../daemon/scheduler');
 
 test('regular daytime schedule activates inside window and stays idle outside', () => {
   const cfg = {
@@ -232,4 +238,96 @@ test('per-schedule and per-lockout blockedDomains compute targeted sets and over
   assert.equal(s3.active, true);
   assert.equal(s3.allDomainsActive, true);
   assert.deepEqual(s3.effectiveBlockedDomains.sort(), ['facebook.com', 'instagram.com', 'reddit.com', 'tiktok.com']);
+});
+
+test('expired one-time date_range schedules & usage rules auto-prune while repeating rules stay intact', () => {
+  const daytimeOneTime = {
+    id: 'one-day',
+    name: 'Dec 14 Morning',
+    type: 'date_range',
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    repeatMonthly: false,
+    start: '10:00',
+    end: '13:00',
+    enabled: true
+  };
+  const overnightOneTime = {
+    id: 'one-night',
+    name: 'Dec 14 Overnight',
+    type: 'date_range',
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    repeatMonthly: false,
+    start: '22:00',
+    end: '02:00',
+    enabled: true
+  };
+  const weekly = {
+    id: 'wk',
+    name: 'Weekly Study',
+    type: 'weekly',
+    days: [1, 2, 3, 4, 5],
+    start: '09:00',
+    end: '17:00',
+    enabled: true
+  };
+  const monthly = {
+    id: 'mo',
+    name: 'Monthly 13-14',
+    type: 'date_range',
+    startDate: '2026-12-13',
+    endDate: '2026-12-14',
+    repeatMonthly: true,
+    start: '10:00',
+    end: '13:00',
+    enabled: true
+  };
+  const oneTimeUsage = {
+    id: 'u-one',
+    name: 'Dec 14 Cap',
+    activeMode: 'date_range',
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    repeatMonthly: false,
+    enabled: true
+  };
+  const monthlyUsage = {
+    id: 'u-mo',
+    name: 'Monthly Cap',
+    activeMode: 'date_range',
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    repeatMonthly: true,
+    enabled: true
+  };
+
+  // Dec 14 at 12:59 PM -> daytimeOneTime NOT expired yet
+  assert.equal(isScheduleExpired(daytimeOneTime, new Date(2026, 11, 14, 12, 59, 0).getTime()), false);
+  // Dec 14 at 1:00 PM -> daytimeOneTime EXPIRED!
+  assert.equal(isScheduleExpired(daytimeOneTime, new Date(2026, 11, 14, 13, 0, 0).getTime()), true);
+
+  // Overnight one-time on Dec 14 (22:00 -> Dec 15 02:00) stays alive past midnight, expires at Dec 15 02:00
+  assert.equal(isScheduleExpired(overnightOneTime, new Date(2026, 11, 14, 23, 30, 0).getTime()), false);
+  assert.equal(isScheduleExpired(overnightOneTime, new Date(2026, 11, 15, 1, 59, 0).getTime()), false);
+  assert.equal(isScheduleExpired(overnightOneTime, new Date(2026, 11, 15, 2, 0, 0).getTime()), true);
+
+  // Weekly & repeatMonthly NEVER expire
+  assert.equal(isScheduleExpired(weekly, new Date(2027, 5, 1, 12, 0, 0).getTime()), false);
+  assert.equal(isScheduleExpired(monthly, new Date(2027, 5, 1, 12, 0, 0).getTime()), false);
+
+  // One-time usage lockout expires at midnight on Dec 15
+  assert.equal(isUsageRuleExpired(oneTimeUsage, new Date(2026, 11, 14, 23, 59, 0).getTime()), false);
+  assert.equal(isUsageRuleExpired(oneTimeUsage, new Date(2026, 11, 15, 0, 0, 0).getTime()), true);
+  assert.equal(isUsageRuleExpired(monthlyUsage, new Date(2027, 5, 1, 0, 0, 0).getTime()), false);
+
+  const pruned = pruneExpiredConfigRules(
+    { schedules: [daytimeOneTime, overnightOneTime, weekly, monthly], usageLockouts: [oneTimeUsage, monthlyUsage] },
+    new Date(2026, 11, 15, 2, 5, 0).getTime()
+  );
+  assert.equal(pruned.changed, true);
+  assert.equal(pruned.removedSchedules, 2);
+  assert.equal(pruned.removedUsageLockouts, 1);
+  assert.deepEqual(pruned.config.schedules.map((s) => s.id), ['wk', 'mo']);
+  assert.deepEqual(pruned.config.usageLockouts.map((r) => r.id), ['u-mo']);
 });
