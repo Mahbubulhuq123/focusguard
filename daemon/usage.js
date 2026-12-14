@@ -18,6 +18,22 @@ function domainMatchesList(hostname, domains) {
   return false;
 }
 
+function findMatchedDomains(hostname, domains) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host || !Array.isArray(domains) || domains.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of domains) {
+    const d = String(raw || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!d || seen.has(d)) continue;
+    if (host === d || host.endsWith('.' + d)) {
+      seen.add(d);
+      out.push(d);
+    }
+  }
+  return out;
+}
+
 class UsageTracker {
   constructor({ dataDir = '', dryRun = false, nowFn = () => Date.now() } = {}) {
     this.dataDir = dataDir;
@@ -78,18 +94,27 @@ class UsageTracker {
     }
   }
 
-  recordTick({ deltaSec = 0, anyBrowserActive = false, distractingActive = false } = {}) {
+  recordTick({ deltaSec = 0, anyBrowserActive = false, distractingActive = false, activeDomain = '', trackedDomains = [] } = {}) {
     const clamped = Math.max(0, Math.min(30, Number(deltaSec) || 0));
     if (clamped <= 0) return;
-    if (!anyBrowserActive && !distractingActive) return;
+    const matched = activeDomain && Array.isArray(trackedDomains) && trackedDomains.length > 0
+      ? findMatchedDomains(activeDomain, trackedDomains)
+      : [];
+    if (!anyBrowserActive && !distractingActive && matched.length === 0) return;
 
     const minKey = String(Math.floor(this.nowFn() / 60_000));
     const bucket = this.buckets[minKey] || { b: 0, d: 0 };
-    if (anyBrowserActive || distractingActive) {
+    if (anyBrowserActive || distractingActive || matched.length > 0) {
       bucket.b = Math.min(60, Number((bucket.b + clamped).toFixed(2)));
     }
     if (distractingActive) {
       bucket.d = Math.min(60, Number((bucket.d + clamped).toFixed(2)));
+    }
+    if (matched.length > 0) {
+      if (!bucket.h || typeof bucket.h !== 'object') bucket.h = {};
+      for (const dom of matched) {
+        bucket.h[dom] = Math.min(60, Number(((Number(bucket.h[dom]) || 0) + clamped).toFixed(2)));
+      }
     }
     this.buckets[minKey] = bucket;
     this.dirty = true;
@@ -97,11 +122,12 @@ class UsageTracker {
     this.save(false);
   }
 
-  getUsageSeconds(scope, windowMinutes, sinceMs = 0) {
+  getUsageSeconds(scope, windowMinutes, sinceMs = 0, ruleDomains = []) {
     const now = this.nowFn();
     const winStartMs = now - Math.max(1, Number(windowMinutes) || 60) * 60_000;
     const effectiveStartMs = Math.max(winStartMs, Number(sinceMs) || 0);
     const minStartBucket = Math.floor(effectiveStartMs / 60_000);
+    const useDomainMap = scope !== 'all_browsers' && Array.isArray(ruleDomains) && ruleDomains.length > 0;
     const field = scope === 'all_browsers' ? 'b' : 'd';
 
     let total = 0;
@@ -110,7 +136,20 @@ class UsageTracker {
       if (!Number.isFinite(m) || m < minStartBucket) continue;
       // Exclude the exact minute bucket that ended before sinceMs when resetAfterMs > 0.
       if (sinceMs > 0 && (m + 1) * 60_000 <= sinceMs) continue;
-      total += Number(val && val[field]) || 0;
+      if (useDomainMap) {
+        const hMap = val && val.h;
+        if (hMap && typeof hMap === 'object') {
+          let bucketSec = 0;
+          for (const [dom, sec] of Object.entries(hMap)) {
+            if (domainMatchesList(dom, ruleDomains)) {
+              bucketSec += Number(sec) || 0;
+            }
+          }
+          total += Math.min(60, bucketSec);
+        }
+      } else {
+        total += Number(val && val[field]) || 0;
+      }
     }
     return Math.round(total);
   }
@@ -121,12 +160,21 @@ class UsageTracker {
     return this.getUsageSeconds(scope, 24 * 60, midnight);
   }
 
-  evaluateRules(rules, currentlyLocked = false) {
-    if (currentlyLocked || !Array.isArray(rules) || rules.length === 0) return null;
+  evaluateRules(rules, lockedContext = false) {
+    const allLocked = lockedContext === true || Boolean(lockedContext && lockedContext.allDomainsActive);
+    if (allLocked || !Array.isArray(rules) || rules.length === 0) return null;
+    const activeLockedDomains = lockedContext && typeof lockedContext === 'object' && Array.isArray(lockedContext.effectiveBlockedDomains)
+      ? lockedContext.effectiveBlockedDomains
+      : [];
     const now = this.nowFn();
     const nowDate = new Date(now);
     for (const rule of rules) {
       if (!rule || !rule.enabled) continue;
+      const ruleDomains = Array.isArray(rule.blockedDomains) ? rule.blockedDomains : [];
+      if (activeLockedDomains.length > 0 && ruleDomains.length > 0) {
+        const allTargetsAlreadyLocked = ruleDomains.every((d) => domainMatchesList(d, activeLockedDomains));
+        if (allTargetsAlreadyLocked) continue;
+      }
       if (!matchesDateRule({
         activeMode: rule.activeMode || 'always',
         days: rule.days,
@@ -137,7 +185,7 @@ class UsageTracker {
         continue;
       }
       const resetAfter = Number(this.ruleResetAfter[rule.id] || 0);
-      const usedSec = this.getUsageSeconds(rule.scope, rule.windowMinutes, resetAfter);
+      const usedSec = this.getUsageSeconds(rule.scope, rule.windowMinutes, resetAfter, ruleDomains);
       const limitSec = Number(rule.limitMinutes) * 60;
       if (limitSec > 0 && usedSec >= limitSec) {
         const untilMs = now + Number(rule.lockoutMinutes) * 60_000;
@@ -157,7 +205,7 @@ class UsageTracker {
       if (!r || !r.id) continue;
       const resetAfter = Number(this.ruleResetAfter[r.id] || 0);
       ruleProgress[r.id] = {
-        usedSec: this.getUsageSeconds(r.scope, r.windowMinutes, resetAfter),
+        usedSec: this.getUsageSeconds(r.scope, r.windowMinutes, resetAfter, r.blockedDomains || []),
         limitSec: Number(r.limitMinutes) * 60
       };
     }
@@ -169,4 +217,4 @@ class UsageTracker {
   }
 }
 
-module.exports = { domainMatchesList, UsageTracker };
+module.exports = { domainMatchesList, findMatchedDomains, UsageTracker };

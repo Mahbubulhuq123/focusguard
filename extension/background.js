@@ -37,9 +37,12 @@ async function syncBlockingRules(status) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const removeRuleIds = existing.map((r) => r.id);
   const addRules = [];
+  const activeDomains = Array.isArray(status?.effectiveBlockedDomains)
+    ? status.effectiveBlockedDomains
+    : (Array.isArray(status?.blockedDomains) ? status.blockedDomains : []);
 
-  if (status && status.active && Array.isArray(status.blockedDomains)) {
-    status.blockedDomains.forEach((domain, idx) => {
+  if (status && status.active && activeDomains.length > 0) {
+    activeDomains.forEach((domain, idx) => {
       addRules.push({
         id: RULE_ID_BASE + idx,
         priority: 1,
@@ -60,7 +63,7 @@ async function syncBlockingRules(status) {
   await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
 
   // Immediately redirect open tabs when a schedule starts (catches live QUIC connections).
-  if (status && status.active && Array.isArray(status.blockedDomains) && status.blockedDomains.length > 0) {
+  if (status && status.active && activeDomains.length > 0) {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (!tab.id || !tab.url) continue;
@@ -71,7 +74,7 @@ async function syncBlockingRules(status) {
         continue;
       }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-      const matched = status.blockedDomains.find((d) => domainMatchesHost(parsed.hostname, d));
+      const matched = activeDomains.find((d) => domainMatchesHost(parsed.hostname, d));
       if (matched) {
         const target = chrome.runtime.getURL(`blocked.html?site=${encodeURIComponent(matched)}`);
         try {

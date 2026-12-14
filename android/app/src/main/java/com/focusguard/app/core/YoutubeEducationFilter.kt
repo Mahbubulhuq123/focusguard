@@ -5,7 +5,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
+
+enum class WatchEducationVerdict {
+    EDUCATIONAL,
+    DISTRACTION,
+    AMBIGUOUS
+}
 
 data class ScannedChannel(
     val id: String,
@@ -151,6 +161,45 @@ object YoutubeEducationFilter {
         "entertainment", "shorts", "tiktok", "celebrity", "gossip", "football", "cricket",
         "highlights", "wwe", "anime", "cartoon", "asmr", "mukbang", "food review", "troll"
     )
+
+    private val CODING_AND_STUDY_WATCH_KEYWORDS = listOf(
+        "python", "javascript", "typescript", "kotlin", "java", "c++", "c#", "rust", "golang",
+        "sql", "html", "css", "react", "nextjs", "next.js", "nodejs", "node.js", "flutter",
+        "android studio", "jetpack compose", "docker", "kubernetes", "linux", "git", "github",
+        "dsa", "leetcode", "codeforces", "competitive programming", "data structure",
+        "data structures", "algorithm", "algorithms", "system design", "backend", "frontend",
+        "full stack", "fullstack", "web development", "app development", "machine learning",
+        "deep learning", "artificial intelligence", "neural network", "llm", "rest api",
+        "database", "mongodb", "postgres", "firebase", "aws", "cloud computing",
+        "cybersecurity", "ethical hacking", "networking", "operating system", "compiler",
+        "microservices", "devops", "coding", "programming", "programmer", "developer",
+        "software engineering", "code with", "crash course", "full course", "bootcamp",
+        "tutorial", "walkthrough", "roadmap", "interview prep", "coding interview",
+        "spring boot", "django", "fastapi", "express", "tailwind", "bash", "powershell",
+        "regex", "oop", "object oriented", "recursion", "dynamic programming",
+        "binary search", "graph theory", "chapter", "syllabus", "neet", "jee", "upsc", "bcs",
+        "geometry", "trigonometry", "statistics", "probability", "thermodynamics",
+        "organic chemistry", "mechanics", "electromagnetism", "accounting", "physiology",
+        "pathology", "pharmacology", "circuits", "electronics", "how to ", "study with me",
+        "revision", "one shot", "oneshot", "mcq", "past paper", "worksheet", "seerah",
+        "aqeedah", "khutbah", "bayan", "waz",
+        "ক্লাস", "অধ্যায়", "লেকচার", "টিউটোরিয়াল", "প্রোগ্রামিং", "কোডিং",
+        "পদার্থবিজ্ঞান", "রসায়ন", "গণিত", "জীববিজ্ঞান", "ইংরেজি", "ব্যাকরণ",
+        "সাজেশন", "ভর্তি", "পরীক্ষা", "তাফসির", "হাদিস", "কুরআন", "বয়ান"
+    )
+
+    private val WATCH_ACTION_STOPWORDS = setOf(
+        "subscribe", "subscribed", "unsubscribe", "like", "dislike", "share", "remix",
+        "download", "save", "join", "clip", "thanks", "report", "more", "show more",
+        "description", "transcript", "comments", "live chat", "super thanks", "stop ads"
+    )
+
+    private val WATCH_META_LINE_RE = Regex(
+        "^(?:[\\d.,]+\\s*[kmb]?\\s*(?:views?|subscribers?|likes?|comments?)|\\d+\\s*(?:second|minute|hour|day|week|month|year)s?\\s+ago|premiered\\b|streamed\\b|live\\b)",
+        RegexOption.IGNORE_CASE
+    )
+    private val VIDEO_ID_JSON_RE = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
+    private val CATEGORY_JSON_RE = Regex("\"category\"\\s*:\\s*\"([^\"]+)\"")
 
     private val YOUTUBE_UI_STOPWORDS = setOf(
         "home", "shorts", "subscriptions", "you", "library", "create", "notifications", "search",
@@ -423,6 +472,114 @@ object YoutubeEducationFilter {
         }
         out.add(cur.toString())
         return out
+    }
+
+    fun isAllowedYoutubeCategory(category: String): Boolean {
+        val clean = category.trim()
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&")
+            .lowercase(Locale.US)
+        return clean == "education" || clean == "science & technology"
+    }
+
+    fun classifyWatchTexts(contentTexts: List<String>): WatchEducationVerdict {
+        val meaningful = filterMeaningfulWatchTexts(contentTexts)
+        if (meaningful.isEmpty()) return WatchEducationVerdict.AMBIGUOUS
+        val haystack = meaningful.joinToString(" ").lowercase(Locale.US)
+
+        val strongEdu = STRONG_EDU_KEYWORDS.any { containsKeyword(haystack, it) } ||
+            CODING_AND_STUDY_WATCH_KEYWORDS.any { containsKeyword(haystack, it) }
+        val distraction = DISTRACTION_KEYWORDS.any { containsKeyword(haystack, it) }
+        if (distraction && !strongEdu) return WatchEducationVerdict.DISTRACTION
+        if (strongEdu) return WatchEducationVerdict.EDUCATIONAL
+        if (GENERAL_EDU_KEYWORDS.any { containsKeyword(haystack, it) }) return WatchEducationVerdict.EDUCATIONAL
+        return WatchEducationVerdict.AMBIGUOUS
+    }
+
+    fun buildWatchSearchQuery(contentTexts: List<String>): String {
+        val meaningful = filterMeaningfulWatchTexts(contentTexts)
+        if (meaningful.isEmpty()) return ""
+        val picked = mutableListOf<String>()
+        val seen = hashSetOf<String>()
+        for (item in meaningful) {
+            val clean = item.replace(Regex("\\s+"), " ").trim()
+            if (clean.length < 2) continue
+            if (seen.add(clean.lowercase(Locale.US))) {
+                picked.add(clean)
+                if (picked.size >= 3) break
+            }
+        }
+        return picked.joinToString(" ").take(120).trim()
+    }
+
+    fun verifyVideoCategoryOnline(query: String): Boolean? {
+        val clean = query.trim()
+        if (clean.length < 3) return null
+        return runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val searchHtml = fetchYoutubeSnippet(
+                "https://www.youtube.com/results?search_query=$encoded",
+                maxBytes = 256 * 1024,
+                stopRegex = VIDEO_ID_JSON_RE
+            ) ?: return@runCatching null
+            val vidMatch = VIDEO_ID_JSON_RE.find(searchHtml) ?: return@runCatching null
+            val videoId = vidMatch.groupValues[1]
+            val watchHtml = fetchYoutubeSnippet(
+                "https://www.youtube.com/watch?v=$videoId",
+                maxBytes = 350 * 1024,
+                stopRegex = CATEGORY_JSON_RE
+            ) ?: return@runCatching null
+            val catMatch = CATEGORY_JSON_RE.find(watchHtml) ?: return@runCatching null
+            isAllowedYoutubeCategory(catMatch.groupValues[1])
+        }.getOrNull()
+    }
+
+    private fun filterMeaningfulWatchTexts(contentTexts: List<String>): List<String> {
+        val out = mutableListOf<String>()
+        for (raw in contentTexts) {
+            val s = raw.trim().replace(Regex("\\s+"), " ")
+            if (s.length < 2) continue
+            val lower = s.lowercase(Locale.US)
+            if (lower in WATCH_ACTION_STOPWORDS) continue
+            if (lower in YOUTUBE_UI_STOPWORDS) continue
+            if (DomainAndYoutubeMatcher.isPlayerControlOnlyText(s)) continue
+            if (DURATION_RE.matches(s) || PURE_NUM_SYM_RE.matches(s)) continue
+            if (WATCH_META_LINE_RE.containsMatchIn(s)) continue
+            out.add(s)
+        }
+        return out
+    }
+
+    private fun fetchYoutubeSnippet(urlStr: String, maxBytes: Int, stopRegex: Regex): String? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 3000
+            readTimeout = 3000
+            instanceFollowRedirects = true
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            )
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val sb = StringBuilder()
+            BufferedInputStream(conn.inputStream).use { input ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (total < maxBytes) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    sb.append(String(buf, 0, n, Charsets.UTF_8))
+                    if (stopRegex.containsMatchIn(sb)) break
+                }
+            }
+            sb.toString()
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun containsKeyword(haystack: String, keyword: String): Boolean {

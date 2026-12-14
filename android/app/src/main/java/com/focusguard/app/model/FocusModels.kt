@@ -38,7 +38,10 @@ data class ScheduleRule(
     val endDate: String = "",   // YYYY-MM-DD
     val repeatMonthly: Boolean = false,
     val startMinute: Int = 9 * 60,
-    val endMinute: Int = 17 * 60
+    val endMinute: Int = 17 * 60,
+    val customTargets: Boolean = false,
+    val blockedDomains: List<String> = emptyList(),
+    val blockedPackages: List<String> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -51,6 +54,9 @@ data class ScheduleRule(
         put("repeatMonthly", repeatMonthly)
         put("startMinute", startMinute)
         put("endMinute", endMinute)
+        put("customTargets", customTargets)
+        put("blockedDomains", JSONArray(blockedDomains))
+        put("blockedPackages", JSONArray(blockedPackages))
     }
 
     companion object {
@@ -75,7 +81,10 @@ data class ScheduleRule(
                 endDate = obj.optString("endDate", ""),
                 repeatMonthly = obj.optBoolean("repeatMonthly", false),
                 startMinute = obj.optInt("startMinute", 9 * 60).coerceIn(0, 1439),
-                endMinute = obj.optInt("endMinute", 17 * 60).coerceIn(0, 1439)
+                endMinute = obj.optInt("endMinute", 17 * 60).coerceIn(0, 1439),
+                customTargets = obj.optBoolean("customTargets", false),
+                blockedDomains = jsonStringList(obj.optJSONArray("blockedDomains")),
+                blockedPackages = jsonStringList(obj.optJSONArray("blockedPackages"))
             )
         }
     }
@@ -93,7 +102,10 @@ data class UsageLockoutRule(
     val days: Set<Int> = setOf(0, 1, 2, 3, 4, 5, 6),
     val startDate: String = "",
     val endDate: String = "",
-    val repeatMonthly: Boolean = false
+    val repeatMonthly: Boolean = false,
+    val customTargets: Boolean = false,
+    val blockedDomains: List<String> = emptyList(),
+    val blockedPackages: List<String> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -108,6 +120,9 @@ data class UsageLockoutRule(
         put("startDate", startDate)
         put("endDate", endDate)
         put("repeatMonthly", repeatMonthly)
+        put("customTargets", customTargets)
+        put("blockedDomains", JSONArray(blockedDomains))
+        put("blockedPackages", JSONArray(blockedPackages))
     }
 
     companion object {
@@ -136,7 +151,10 @@ data class UsageLockoutRule(
                 days = daySet,
                 startDate = obj.optString("startDate", ""),
                 endDate = obj.optString("endDate", ""),
-                repeatMonthly = obj.optBoolean("repeatMonthly", false)
+                repeatMonthly = obj.optBoolean("repeatMonthly", false),
+                customTargets = obj.optBoolean("customTargets", false),
+                blockedDomains = jsonStringList(obj.optJSONArray("blockedDomains")),
+                blockedPackages = jsonStringList(obj.optJSONArray("blockedPackages"))
             )
         }
     }
@@ -146,6 +164,7 @@ data class YoutubeConfig(
     val enabled: Boolean = true,
     val blockShorts: Boolean = true,
     val strictWhitelist: Boolean = true,
+    val allowEducationalVideos: Boolean = true,
     val whitelistedChannels: List<String> = emptyList(),
     val blockedChannels: List<String> = emptyList()
 ) {
@@ -153,6 +172,7 @@ data class YoutubeConfig(
         put("enabled", enabled)
         put("blockShorts", blockShorts)
         put("strictWhitelist", strictWhitelist)
+        put("allowEducationalVideos", allowEducationalVideos)
         put("whitelistedChannels", JSONArray(whitelistedChannels))
         put("blockedChannels", JSONArray(blockedChannels))
     }
@@ -164,6 +184,7 @@ data class YoutubeConfig(
                 enabled = obj.optBoolean("enabled", true),
                 blockShorts = obj.optBoolean("blockShorts", true),
                 strictWhitelist = obj.optBoolean("strictWhitelist", true),
+                allowEducationalVideos = obj.optBoolean("allowEducationalVideos", true),
                 whitelistedChannels = jsonStringList(obj.optJSONArray("whitelistedChannels")),
                 blockedChannels = jsonStringList(obj.optJSONArray("blockedChannels"))
             )
@@ -220,8 +241,14 @@ data class FocusConfig(
     val recoverySalt: String = "",
     val protectionLocked: Boolean = false,
     val quickLockUntilMs: Long = 0L,
+    val quickLockCustomTargets: Boolean = false,
+    val quickLockDomains: List<String> = emptyList(),
+    val quickLockPackages: List<String> = emptyList(),
     val usageLockUntilMs: Long = 0L,
     val usageLockLabel: String = "",
+    val usageLockCustomTargets: Boolean = false,
+    val usageLockDomains: List<String> = emptyList(),
+    val usageLockPackages: List<String> = emptyList(),
     val blockedDomains: List<String> = DEFAULT_BLOCKED_DOMAINS,
     val blockedPackages: List<String> = DEFAULT_BLOCKED_PACKAGES,
     val schedules: List<ScheduleRule> = emptyList(),
@@ -238,8 +265,14 @@ data class FocusConfig(
         put("recoverySalt", recoverySalt)
         put("protectionLocked", protectionLocked)
         put("quickLockUntilMs", quickLockUntilMs)
+        put("quickLockCustomTargets", quickLockCustomTargets)
+        put("quickLockDomains", JSONArray(quickLockDomains))
+        put("quickLockPackages", JSONArray(quickLockPackages))
         put("usageLockUntilMs", usageLockUntilMs)
         put("usageLockLabel", usageLockLabel)
+        put("usageLockCustomTargets", usageLockCustomTargets)
+        put("usageLockDomains", JSONArray(usageLockDomains))
+        put("usageLockPackages", JSONArray(usageLockPackages))
         put("blockedDomains", JSONArray(blockedDomains))
         put("blockedPackages", JSONArray(blockedPackages))
         put("schedules", JSONArray().apply { schedules.forEach { put(it.toJson()) } })
@@ -300,8 +333,14 @@ data class FocusConfig(
                 recoverySalt = obj.optString("recoverySalt", ""),
                 protectionLocked = obj.optBoolean("protectionLocked", uninstallProtectionEnabled),
                 quickLockUntilMs = obj.optLong("quickLockUntilMs", 0L),
+                quickLockCustomTargets = obj.optBoolean("quickLockCustomTargets", false),
+                quickLockDomains = jsonStringList(obj.optJSONArray("quickLockDomains")),
+                quickLockPackages = jsonStringList(obj.optJSONArray("quickLockPackages")),
                 usageLockUntilMs = obj.optLong("usageLockUntilMs", 0L),
                 usageLockLabel = obj.optString("usageLockLabel", ""),
+                usageLockCustomTargets = obj.optBoolean("usageLockCustomTargets", false),
+                usageLockDomains = jsonStringList(obj.optJSONArray("usageLockDomains")),
+                usageLockPackages = jsonStringList(obj.optJSONArray("usageLockPackages")),
                 blockedDomains = if (hasDomains) jsonStringList(obj.optJSONArray("blockedDomains")) else DEFAULT_BLOCKED_DOMAINS,
                 blockedPackages = if (hasPackages) jsonStringList(obj.optJSONArray("blockedPackages")) else DEFAULT_BLOCKED_PACKAGES,
                 schedules = schedules,
@@ -316,7 +355,9 @@ data class FocusConfig(
 data class ActiveStatus(
     val active: Boolean,
     val reasonLabel: String = "",
-    val endsAtMs: Long = 0L
+    val endsAtMs: Long = 0L,
+    val effectiveBlockedDomains: List<String> = emptyList(),
+    val effectiveBlockedPackages: List<String> = emptyList()
 )
 
 private fun jsonStringList(arr: JSONArray?): List<String> {

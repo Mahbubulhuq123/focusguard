@@ -11,11 +11,12 @@ const {
   verifySecret,
   hashSecret,
   normalizeRecoveryInput,
+  sanitizeDomainList,
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, ClockGuard } = require('./scheduler');
 const { Enforcer, applyBrowserPolicies, clearBrowserPolicies, hardenAclsAndService, restoreAclsAndService, lockPartnerKey, resolveTrustedSourceDir, getLocalSourceVersion, compareSemver, checkGithubUpdate, isUpdateInProgress, performSelfUpdate, prepareUpdate, performUninstall } = require('./enforcer');
-const { UsageTracker } = require('./usage');
+const { domainMatchesList, UsageTracker } = require('./usage');
 const { extractChannelId, normalizeHandle } = require('../extension/yt-rules');
 const {
   DEFAULT_RELAY_URL,
@@ -361,14 +362,17 @@ function createServer({
       updateInProgress: isUpdateInProgress(dataDir, nowFn()),
       lastUpdateError: readRecentUpdateError(dataDir, nowFn()),
       quickFocusUntil: Number(cfg.quickFocusUntil || 0),
+      quickFocusDomains: Array.isArray(cfg.quickFocusDomains) ? cfg.quickFocusDomains : [],
       usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
       usageLockoutName: String(cfg.usageLockoutName || ''),
+      usageLockoutDomains: Array.isArray(cfg.usageLockoutDomains) ? cfg.usageLockoutDomains : [],
       usageLockouts: Array.isArray(cfg.usageLockouts) ? cfg.usageLockouts : [],
       usage: usageTracker.getSnapshot(cfg.usageLockouts || []),
       partner: getPartnerPublicSummary(),
       heartbeats: enforcer.getHeartbeatSnapshot(),
       missingHeartbeatBrowsers: enforcer.missingHeartbeatBrowsers,
       blockedDomains: cfg.blockedDomains,
+      effectiveBlockedDomains: Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [],
       schedules: cfg.schedules,
       youtube: cfg.youtube,
       serverTime: nowFn()
@@ -457,6 +461,15 @@ function createServer({
     return null;
   }
 
+  function mergeLockoutDomains(wasActive, existingDomains, incomingDomains) {
+    const prev = Array.isArray(existingDomains) ? existingDomains : [];
+    const next = Array.isArray(incomingDomains) ? incomingDomains : [];
+    if (!wasActive) return next;
+    // Never weaken an active All-Sites lockout or drop already-locked sites.
+    if (prev.length === 0 || next.length === 0) return [];
+    return [...new Set([...prev, ...next])];
+  }
+
   async function runTick() {
     if (!dryRun) {
       clockGuard.pollNetworkTime().catch(() => {});
@@ -468,19 +481,41 @@ function createServer({
     const deltaSec = Math.max(0, Math.min(30, (now - lastUsageTickMs) / 1000));
     lastUsageTickMs = now;
 
-    if (!sched.active && deltaSec > 0) {
-      const signals = enforcer.getActiveUsageSignals(stateCache.config.blockedDomains || []);
+    if (!sched.allDomainsActive && deltaSec > 0) {
+      const globalBlocked = stateCache.config.blockedDomains || [];
+      const usageRules = stateCache.config.usageLockouts || [];
+      const allTrackedDomains = [
+        ...new Set([
+          ...globalBlocked,
+          ...usageRules.flatMap((r) => (Array.isArray(r && r.blockedDomains) ? r.blockedDomains : []))
+        ])
+      ];
+      const signals = enforcer.getActiveUsageSignals(globalBlocked);
+      const activeLocked = Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [];
+      const alreadyBlocked = Boolean(signals.activeDomain) && domainMatchesList(signals.activeDomain, activeLocked);
       usageTracker.recordTick({
         deltaSec,
         anyBrowserActive: signals.anyBrowserActive,
-        distractingActive: signals.distractingActive
+        distractingActive: signals.distractingActive && !alreadyBlocked,
+        activeDomain: alreadyBlocked ? '' : signals.activeDomain,
+        trackedDomains: allTrackedDomains
       });
-      const triggered = usageTracker.evaluateRules(stateCache.config.usageLockouts || [], false);
+      const triggered = usageTracker.evaluateRules(usageRules, {
+        allDomainsActive: Boolean(sched.allDomainsActive),
+        effectiveBlockedDomains: activeLocked
+      });
       if (triggered) {
+        const wasUsageActive = Number(stateCache.config.usageLockoutUntil || 0) > now;
+        const mergedUsageDomains = mergeLockoutDomains(
+          wasUsageActive,
+          stateCache.config.usageLockoutDomains || [],
+          triggered.rule.blockedDomains || []
+        );
         const nextCfg = {
           ...stateCache.config,
           usageLockoutUntil: Math.max(Number(stateCache.config.usageLockoutUntil || 0), triggered.untilMs),
-          usageLockoutName: `Usage Lockout: ${triggered.rule.name}`
+          usageLockoutName: `Usage Lockout: ${triggered.rule.name}`,
+          usageLockoutDomains: mergedUsageDomains
         };
         persistConfig(nextCfg);
         sched = getScheduleState();
@@ -610,10 +645,20 @@ function createServer({
           }
           proposed = now + Math.round(minutes * 60_000);
         }
+        const incomingDomains = Array.isArray(body.blockedDomains)
+          ? sanitizeDomainList(body.blockedDomains)
+          : [];
+        const wasQuickActive = Number(stateCache.config.quickFocusUntil || 0) > now;
+        const mergedQuickDomains = mergeLockoutDomains(
+          wasQuickActive,
+          stateCache.config.quickFocusDomains || [],
+          incomingDomains
+        );
         // Tightening lockout never needs unlock/OTP, and never shortens an existing timer.
         const nextCfg = {
           ...stateCache.config,
-          quickFocusUntil: Math.max(Number(stateCache.config.quickFocusUntil || 0), proposed)
+          quickFocusUntil: Math.max(Number(stateCache.config.quickFocusUntil || 0), proposed),
+          quickFocusDomains: mergedQuickDomains
         };
         persistConfig(nextCfg);
         await runTick();
@@ -632,6 +677,7 @@ function createServer({
           start: body.start,
           end: body.end,
           days: body.days,
+          blockedDomains: Array.isArray(body.blockedDomains) ? body.blockedDomains : [],
           enabled: true
         };
         const nextCfg = validateConfigUpdate(
@@ -656,6 +702,7 @@ function createServer({
           startDate: body.startDate || '',
           endDate: body.endDate || '',
           repeatMonthly: Boolean(body.repeatMonthly),
+          blockedDomains: Array.isArray(body.blockedDomains) ? body.blockedDomains : [],
           enabled: true
         };
         const nextCfg = validateConfigUpdate(
@@ -1276,8 +1323,10 @@ function createServer({
         const nextCfg = {
           ...stateCache.config,
           quickFocusUntil: 0,
+          quickFocusDomains: [],
           usageLockoutUntil: 0,
-          usageLockoutName: ''
+          usageLockoutName: '',
+          usageLockoutDomains: []
         };
         persistConfig(nextCfg);
         await runTick();

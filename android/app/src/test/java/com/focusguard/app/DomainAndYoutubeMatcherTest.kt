@@ -114,4 +114,67 @@ class DomainAndYoutubeMatcherTest {
             )
         )
     }
+
+    @Test
+    fun youtubeMatcherAutoAllowsNonWhitelistedEducationalAndCodingVideos() {
+        val cfg = YoutubeConfig(
+            enabled = true,
+            blockShorts = true,
+            strictWhitelist = true,
+            allowEducationalVideos = true,
+            whitelistedChannels = listOf("3Blue1Brown"),
+            blockedChannels = listOf("FakeCoder")
+        )
+
+        // Non-subscribed, non-whitelisted coding video -> ALLOW immediately
+        assertEquals(
+            YoutubeDecision.ALLOW,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Python Full Course for Beginners", "CodeWithRandom", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // Non-whitelisted distraction video -> BLOCK_VIDEO immediately
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("PUBG Funny Gameplay", "GamerBro", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // Ambiguous non-whitelisted video -> CHECK_EDUCATIONAL (triggers live category lookup)
+        assertEquals(
+            YoutubeDecision.CHECK_EDUCATIONAL,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Inside the Box", "Mystery Channel", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // Explicit blocklist still blocks even if title says Python Tutorial
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Python Tutorial", "FakeCoder", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // When allowEducationalVideos is OFF, non-whitelisted coding videos are strictly blocked
+        val strictCfg = cfg.copy(allowEducationalVideos = false)
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Python Full Course for Beginners", "CodeWithRandom", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = strictCfg
+            )
+        )
+    }
 }

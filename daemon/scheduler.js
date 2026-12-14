@@ -92,6 +92,7 @@ function isScheduleActiveAt(schedule, nowDate) {
 
 function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   const { clockTampered = false, configTampered = false } = flags;
+  const globalDomains = Array.isArray(config?.blockedDomains) ? config.blockedDomains : [];
 
   if (configTampered) {
     return {
@@ -99,7 +100,9 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
       reason: 'config_tampered',
       activeScheduleName: 'Config Integrity Lock',
       endsAt: 0,
-      remainingMs: 0
+      remainingMs: 0,
+      allDomainsActive: true,
+      effectiveBlockedDomains: [...globalDomains]
     };
   }
 
@@ -109,7 +112,9 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
       reason: 'clock_tampered',
       activeScheduleName: 'Clock Tamper Lock',
       endsAt: 0,
-      remainingMs: 0
+      remainingMs: 0,
+      allDomainsActive: true,
+      effectiveBlockedDomains: [...globalDomains]
     };
   }
 
@@ -117,16 +122,31 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   let reason = 'idle';
   let activeScheduleName = '';
   let endsAt = 0;
+  let allDomainsActive = false;
+  const targetedDomains = new Set();
+
+  function absorbTargets(list) {
+    if (!Array.isArray(list) || list.length === 0) {
+      allDomainsActive = true;
+      return;
+    }
+    for (const d of list) {
+      const clean = String(d || '').trim().toLowerCase();
+      if (clean) targetedDomains.add(clean);
+    }
+  }
 
   if (config && Number(config.quickFocusUntil) > nowMs) {
     active = true;
     reason = 'quick_focus';
     activeScheduleName = 'Regular Lockout';
     endsAt = Number(config.quickFocusUntil);
+    absorbTargets(config.quickFocusDomains);
   }
 
   if (config && Number(config.usageLockoutUntil) > nowMs) {
     const uEnd = Number(config.usageLockoutUntil);
+    absorbTargets(config.usageLockoutDomains);
     if (!active || uEnd > endsAt) {
       active = true;
       reason = reason === 'quick_focus' ? 'quick_focus_and_usage' : 'usage_lockout';
@@ -139,6 +159,7 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   for (const s of (config?.schedules || [])) {
     if (isScheduleActiveAt(s, nowDate)) {
       const schedEnd = computeScheduleEndMs(nowDate, s.start, s.end);
+      absorbTargets(s.blockedDomains);
       if (!active || schedEnd > endsAt) {
         active = true;
         reason = reason === 'quick_focus' ? 'quick_focus_and_schedule' : 'schedule';
@@ -148,12 +169,23 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
     }
   }
 
+  let effectiveBlockedDomains = [];
+  if (active) {
+    if (allDomainsActive) {
+      effectiveBlockedDomains = [...new Set([...globalDomains, ...targetedDomains])];
+    } else {
+      effectiveBlockedDomains = [...targetedDomains];
+    }
+  }
+
   return {
     active,
     reason,
     activeScheduleName,
     endsAt,
-    remainingMs: active && endsAt > nowMs ? endsAt - nowMs : 0
+    remainingMs: active && endsAt > nowMs ? endsAt - nowMs : 0,
+    allDomainsActive,
+    effectiveBlockedDomains
   };
 }
 

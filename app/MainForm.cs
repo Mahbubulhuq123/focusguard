@@ -137,6 +137,13 @@ namespace FocusGuardApp
         private DateTimePicker _dtpUsageToDate;
         private CheckBox _chkUsageRepeatMonthly;
         private Button _btnAddUsage;
+        private List<string> _regNowDomains = new List<string>();
+        private Label _lblRegNowSites;
+        private List<string> _regSchedDomains = new List<string>();
+        private Label _lblRegSchedSites;
+        private List<string> _usageDomains = new List<string>();
+        private Label _lblUsageSites;
+        private Button _btnUsageSites;
 
         // Schedules controls
         private ListBox _lstSchedules;
@@ -153,6 +160,8 @@ namespace FocusGuardApp
         private DateTimePicker _dtpSchedToDate;
         private CheckBox _chkSchedRepeatMonthly;
         private readonly CheckBox[] _chkDays = new CheckBox[7];
+        private List<string> _schedDomains = new List<string>();
+        private Label _lblSchedSites;
         private Button _btnAddSched;
         private Panel _pnlAddSched;
 
@@ -713,22 +722,22 @@ namespace FocusGuardApp
             _pnlRegNow = new Panel
             {
                 Location = new Point(16, 72),
-                Size = new Size(728, 162),
+                Size = new Size(728, 198),
                 BackColor = CardBg,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
             var b25 = MakeButton("25m", SubBg, TextPrimary, 66, 30);
             b25.Location = new Point(0, 2);
-            b25.Click += delegate { StartQuickFocus(25); };
+            b25.Click += delegate { StartQuickFocusWithDomains(25, _regNowDomains); };
             var b50 = MakeButton("50m", SubBg, TextPrimary, 66, 30);
             b50.Location = new Point(72, 2);
-            b50.Click += delegate { StartQuickFocus(50); };
+            b50.Click += delegate { StartQuickFocusWithDomains(50, _regNowDomains); };
             var b2h = MakeButton("2h", SubBg, TextPrimary, 66, 30);
             b2h.Location = new Point(144, 2);
-            b2h.Click += delegate { StartQuickFocus(120); };
+            b2h.Click += delegate { StartQuickFocusWithDomains(120, _regNowDomains); };
             var b4h = MakeButton("4h", SubBg, TextPrimary, 66, 30);
             b4h.Location = new Point(216, 2);
-            b4h.Click += delegate { StartQuickFocus(240); };
+            b4h.Click += delegate { StartQuickFocusWithDomains(240, _regNowDomains); };
 
             _btnStopLockoutTab = MakeButton("Stop Active Lockout Early", Red, Color.White, 194, 30);
             _btnStopLockoutTab.Location = new Point(532, 2);
@@ -763,16 +772,31 @@ namespace FocusGuardApp
             btnStartUntil.Location = new Point(288, 115);
             btnStartUntil.Click += delegate { StartUntilTimeLockout(); };
 
+            var btnPickRegNowSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            btnPickRegNowSites.Location = new Point(0, 158);
+            btnPickRegNowSites.Click += delegate
+            {
+                var picked = ShowWebsitePickerDialog("Regular Lockout — Target Websites", _regNowDomains);
+                if (picked != null)
+                {
+                    _regNowDomains = picked;
+                    _lblRegNowSites.Text = FormatTargetSitesSummary(_regNowDomains);
+                }
+            };
+            _lblRegNowSites = MakeMuted(FormatTargetSitesSummary(_regNowDomains), 158, 164, 560);
+            _lblRegNowSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
             _pnlRegNow.Controls.AddRange(new Control[] {
                 b25, b50, b2h, b4h, _btnStopLockoutTab,
-                _numRegHours, _numRegMins, btnStartDur, _dtpRegUntilDate, _dtpRegUntil, btnStartUntil
+                _numRegHours, _numRegMins, btnStartDur, _dtpRegUntilDate, _dtpRegUntil, btnStartUntil,
+                btnPickRegNowSites, _lblRegNowSites
             });
 
             // Sub-panel B: Scheduled Regular Lockout (Weekdays / Monthday Range)
             _pnlRegSched = new Panel
             {
                 Location = new Point(16, 72),
-                Size = new Size(728, 224),
+                Size = new Size(728, 258),
                 BackColor = CardBg,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Visible = false
@@ -868,13 +892,28 @@ namespace FocusGuardApp
             };
             _pnlRegDates.Controls.AddRange(new Control[] { _dtpRegFromDate, _dtpRegToDate, _chkRegRepeatMonthly });
 
+            var btnPickRegSchedSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            btnPickRegSchedSites.Location = new Point(0, 166);
+            btnPickRegSchedSites.Click += delegate
+            {
+                var picked = ShowWebsitePickerDialog("Scheduled Lockout — Target Websites", _regSchedDomains);
+                if (picked != null)
+                {
+                    _regSchedDomains = picked;
+                    _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
+                }
+            };
+            _lblRegSchedSites = MakeMuted(FormatTargetSitesSummary(_regSchedDomains), 158, 172, 560);
+            _lblRegSchedSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
             var btnSaveRegSched = MakeButton("Add Regular Lockout Schedule", Teal, Color.White, 232, 34);
-            btnSaveRegSched.Location = new Point(0, 174);
+            btnSaveRegSched.Location = new Point(0, 208);
             btnSaveRegSched.Click += delegate { AddRegularLockoutSchedule(); };
 
             _pnlRegSched.Controls.AddRange(new Control[] {
                 _txtRegSchedName, lblRegS, _dtpRegSchedStart, lblRegE, _dtpRegSchedEnd,
-                _radRegWeekly, _radRegDates, _pnlRegDays, _pnlRegDates, btnSaveRegSched
+                _radRegWeekly, _radRegDates, _pnlRegDays, _pnlRegDates,
+                btnPickRegSchedSites, _lblRegSchedSites, btnSaveRegSched
             });
 
             _cardReg.Controls.Add(_pnlRegNow);
@@ -1045,14 +1084,29 @@ namespace FocusGuardApp
             };
             _pnlUsageDates.Controls.AddRange(new Control[] { _dtpUsageFromDate, _dtpUsageToDate, _chkUsageRepeatMonthly });
 
+            _btnUsageSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            _btnUsageSites.Location = new Point(16, 404);
+            _btnUsageSites.Click += delegate
+            {
+                var picked = ShowWebsitePickerDialog("Usage-Based Lockout — Target Websites", _usageDomains);
+                if (picked != null)
+                {
+                    _usageDomains = picked;
+                    _lblUsageSites.Text = FormatTargetSitesSummary(_usageDomains);
+                }
+            };
+            _lblUsageSites = MakeMuted(FormatTargetSitesSummary(_usageDomains), 174, 410, 560);
+            _lblUsageSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
             _btnAddUsage = MakeButton("Add Usage Lockout", Teal, Color.White, 174, 32);
-            _btnAddUsage.Location = new Point(16, 404);
+            _btnAddUsage.Location = new Point(16, 444);
             _btnAddUsage.Click += delegate { AddUsageRule(); };
 
             _cardUsage.Controls.AddRange(new Control[] {
                 lblUsageSub, _lblTodayUsage, _lstUsageRules, _btnToggleUsage, _btnRemoveUsage,
                 _txtUsageName, _cboUsageScope, _numUsageLimit, _cboUsageWindow, _numUsageLockMin,
-                _radUsageAlways, _radUsageWeekly, _radUsageDates, _pnlUsageDays, _pnlUsageDates, _btnAddUsage
+                _radUsageAlways, _radUsageWeekly, _radUsageDates, _pnlUsageDays, _pnlUsageDates,
+                _btnUsageSites, _lblUsageSites, _btnAddUsage
             });
             stack.Controls.Add(_cardUsage);
 
@@ -1076,7 +1130,7 @@ namespace FocusGuardApp
                 bool schedMode = _radRegSched != null && _radRegSched.Checked;
                 _pnlRegNow.Visible = !schedMode;
                 _pnlRegSched.Visible = schedMode;
-                int regH = schedMode ? 306 : 244;
+                int regH = schedMode ? 340 : 280;
                 if (_cardReg.Height != regH)
                 {
                     _cardReg.Height = regH;
@@ -1090,11 +1144,14 @@ namespace FocusGuardApp
                 _pnlUsageDays.Visible = uWeekly;
                 _pnlUsageDates.Visible = uDates;
 
-                int btnY = 404;
-                if (uWeekly) btnY = _pnlUsageDays.Bottom + 8;
-                else if (uDates) btnY = _pnlUsageDates.Bottom + 10;
+                int sitesY = 404;
+                if (uWeekly) sitesY = _pnlUsageDays.Bottom + 8;
+                else if (uDates) sitesY = _pnlUsageDates.Bottom + 10;
 
-                _btnAddUsage.Location = new Point(16, btnY);
+                if (_btnUsageSites != null) _btnUsageSites.Location = new Point(16, sitesY);
+                if (_lblUsageSites != null) _lblUsageSites.Location = new Point(174, sitesY + 6);
+
+                _btnAddUsage.Location = new Point(16, sitesY + 40);
                 int usageH = _btnAddUsage.Bottom + 16;
                 if (_cardUsage.Height != usageH)
                 {
@@ -1112,25 +1169,25 @@ namespace FocusGuardApp
             sub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             panel.Controls.Add(sub);
 
-            _lstSchedules = MakeListBox(0, 56, 780, 224);
+            _lstSchedules = MakeListBox(0, 56, 780, 188);
             _lstSchedules.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             panel.Controls.Add(_lstSchedules);
 
             _btnToggleSched = MakeButton("Enable / Pause Selected", SubBg, TextPrimary, 180, 32);
-            _btnToggleSched.Location = new Point(0, 288);
+            _btnToggleSched.Location = new Point(0, 252);
             _btnToggleSched.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnToggleSched.Click += delegate { ToggleSelectedSchedule(); };
 
             _btnRemoveSched = MakeButton("Remove Selected", Red, Color.White, 145, 32);
-            _btnRemoveSched.Location = new Point(190, 288);
+            _btnRemoveSched.Location = new Point(190, 252);
             _btnRemoveSched.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnRemoveSched.Click += delegate { RemoveSelectedSchedule(); };
 
             panel.Controls.Add(_btnToggleSched);
             panel.Controls.Add(_btnRemoveSched);
 
-            _pnlAddSched = MakeCard(780, 260);
-            _pnlAddSched.Location = new Point(0, 330);
+            _pnlAddSched = MakeCard(780, 296);
+            _pnlAddSched.Location = new Point(0, 294);
             _pnlAddSched.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _pnlAddSched.Controls.Add(MakeHeading("Add New Schedule", 16, 12));
 
@@ -1234,12 +1291,27 @@ namespace FocusGuardApp
             };
             _pnlSchedDates.Controls.AddRange(new Control[] { _dtpSchedFromDate, _dtpSchedToDate, _chkSchedRepeatMonthly });
 
+            var btnPickSchedSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            btnPickSchedSites.Location = new Point(16, 180);
+            btnPickSchedSites.Click += delegate
+            {
+                var picked = ShowWebsitePickerDialog("Schedule — Target Websites", _schedDomains);
+                if (picked != null)
+                {
+                    _schedDomains = picked;
+                    _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
+                }
+            };
+            _lblSchedSites = MakeMuted(FormatTargetSitesSummary(_schedDomains), 174, 186, 580);
+            _lblSchedSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
             _btnAddSched = MakeButton("Add Schedule", Teal, Color.White, 150, 34);
-            _btnAddSched.Location = new Point(16, 186);
+            _btnAddSched.Location = new Point(16, 224);
             _btnAddSched.Click += delegate { AddSchedule(); };
 
             _pnlAddSched.Controls.AddRange(new Control[] {
-                _txtSchedName, _dtpSchedStart, _dtpSchedEnd, _pnlSchedDays, _pnlSchedDates, _btnAddSched
+                _txtSchedName, _dtpSchedStart, _dtpSchedEnd, _pnlSchedDays, _pnlSchedDates,
+                btnPickSchedSites, _lblSchedSites, _btnAddSched
             });
             panel.Controls.Add(_pnlAddSched);
             return panel;
@@ -1799,8 +1871,205 @@ namespace FocusGuardApp
 
         private void StartQuickFocus(int minutes)
         {
-            RunApiAction("Starting Quick Focus...", delegate { return _api.StartFocus(minutes); },
-                string.Format("Quick Focus active for {0} minutes.", minutes));
+            StartQuickFocusWithDomains(minutes, null);
+        }
+
+        private void StartQuickFocusWithDomains(int minutes, List<string> domains)
+        {
+            var copy = domains != null ? new List<string>(domains) : null;
+            string scopeTxt = (copy != null && copy.Count > 0)
+                ? string.Format(" ({0} site{1})", copy.Count, copy.Count == 1 ? "" : "s")
+                : "";
+            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocus(minutes, copy); },
+                string.Format("Regular Lockout active for {0} minutes{1}.", minutes, scopeTxt));
+        }
+
+        private static string FormatTargetSitesSummary(List<string> domains)
+        {
+            if (domains == null || domains.Count == 0) return "Sites: All Blocked Sites";
+            if (domains.Count <= 2) return "Sites: " + string.Join(", ", domains.ToArray());
+            return string.Format("Sites: {0}, {1} (+{2} more)", domains[0], domains[1], domains.Count - 2);
+        }
+
+        private static string FormatRuleSitesBadge(Dictionary<string, object> rule)
+        {
+            var domains = GetStringList(rule, "blockedDomains");
+            if (domains.Count == 0) return "All Sites";
+            if (domains.Count <= 2) return string.Join(", ", domains.ToArray());
+            return string.Format("{0}, {1} (+{2})", domains[0], domains[1], domains.Count - 2);
+        }
+
+        private static string NormalizeDomainInput(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = raw.Trim().ToLowerInvariant();
+            if (s.StartsWith("https://")) s = s.Substring(8);
+            else if (s.StartsWith("http://")) s = s.Substring(7);
+            int cut = s.IndexOfAny(new char[] { '/', '?', '#', ':' });
+            if (cut >= 0) s = s.Substring(0, cut);
+            if (s.StartsWith("www.")) s = s.Substring(4);
+            s = s.Trim('.');
+            if (s.Length < 3 || s.IndexOf('.') < 1 || s.IndexOf(' ') >= 0) return "";
+            return s;
+        }
+
+        private List<string> ShowWebsitePickerDialog(string title, List<string> currentSelection)
+        {
+            var preselected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (currentSelection != null)
+            {
+                for (int i = 0; i < currentSelection.Count; i++)
+                {
+                    string d = NormalizeDomainInput(currentSelection[i]);
+                    if (!string.IsNullOrEmpty(d)) preselected.Add(d);
+                }
+            }
+
+            var allItems = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var globalList = GetStringList(_status, "blockedDomains");
+            for (int i = 0; i < globalList.Count; i++)
+            {
+                if (seen.Add(globalList[i])) allItems.Add(globalList[i]);
+            }
+            foreach (string extra in preselected)
+            {
+                if (seen.Add(extra)) allItems.Add(extra);
+            }
+
+            using (var dlg = new Form())
+            {
+                dlg.Text = title;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ShowInTaskbar = false;
+                dlg.ClientSize = new Size(460, 440);
+                dlg.BackColor = BgDark;
+                dlg.ForeColor = TextPrimary;
+                dlg.Font = new Font("Segoe UI", 9.5f);
+                try { int useDark = 1; DwmSetWindowAttribute(dlg.Handle, 20, ref useDark, sizeof(int)); } catch { }
+
+                var lblHead = MakeHeading(title, 18, 14);
+                var radAll = new RadioButton
+                {
+                    Text = "Block ALL Configured Websites (Default)",
+                    Checked = preselected.Count == 0,
+                    AutoSize = true,
+                    UseMnemonic = false,
+                    ForeColor = TextPrimary,
+                    Location = new Point(18, 46)
+                };
+                var radSel = new RadioButton
+                {
+                    Text = "Block ONLY Selected Websites below",
+                    Checked = preselected.Count > 0,
+                    AutoSize = true,
+                    UseMnemonic = false,
+                    ForeColor = TextPrimary,
+                    Location = new Point(18, 72)
+                };
+
+                var clb = new CheckedListBox
+                {
+                    Location = new Point(18, 102),
+                    Size = new Size(424, 198),
+                    BackColor = SubBg,
+                    ForeColor = TextPrimary,
+                    BorderStyle = BorderStyle.FixedSingle,
+                    CheckOnClick = true
+                };
+                for (int i = 0; i < allItems.Count; i++)
+                {
+                    clb.Items.Add(allItems[i], preselected.Contains(allItems[i]));
+                }
+
+                var btnAll = MakeButton("Select All", SubBg, TextPrimary, 92, 26);
+                btnAll.Location = new Point(18, 306);
+                btnAll.Click += delegate
+                {
+                    radSel.Checked = true;
+                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, true);
+                };
+
+                var btnClear = MakeButton("Clear", SubBg, TextPrimary, 76, 26);
+                btnClear.Location = new Point(116, 306);
+                btnClear.Click += delegate
+                {
+                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, false);
+                };
+
+                var txtCustom = MakeTextBox(18, 342, 316, "");
+                var btnAddSite = MakeButton("+ Add Site", Teal, Color.White, 100, 28);
+                btnAddSite.Location = new Point(342, 340);
+                btnAddSite.Click += delegate
+                {
+                    string clean = NormalizeDomainInput(txtCustom.Text);
+                    if (string.IsNullOrEmpty(clean))
+                    {
+                        MessageBox.Show(dlg, "Enter a valid website domain (e.g. reddit.com).", "Invalid Website", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    int existingIdx = -1;
+                    for (int i = 0; i < clb.Items.Count; i++)
+                    {
+                        if (string.Equals(clb.Items[i].ToString(), clean, StringComparison.OrdinalIgnoreCase))
+                        {
+                            existingIdx = i;
+                            break;
+                        }
+                    }
+                    if (existingIdx >= 0) clb.SetItemChecked(existingIdx, true);
+                    else clb.Items.Add(clean, true);
+                    radSel.Checked = true;
+                    txtCustom.Text = "";
+                };
+
+                EventHandler syncPicker = delegate
+                {
+                    bool selMode = radSel.Checked;
+                    clb.Enabled = selMode;
+                    btnAll.Enabled = selMode;
+                    btnClear.Enabled = selMode;
+                };
+                radAll.CheckedChanged += syncPicker;
+                radSel.CheckedChanged += syncPicker;
+                syncPicker(null, EventArgs.Empty);
+
+                var btnCancel = MakeButton("Cancel", SubBg, TextPrimary, 110, 34);
+                btnCancel.Location = new Point(214, 390);
+                btnCancel.DialogResult = DialogResult.Cancel;
+
+                var btnApply = MakeButton("Apply", Teal, Color.White, 110, 34);
+                btnApply.Location = new Point(332, 390);
+                btnApply.Click += delegate
+                {
+                    if (radSel.Checked && clb.CheckedItems.Count == 0)
+                    {
+                        MessageBox.Show(dlg, "Check at least one website, or choose Block ALL Configured Websites.", "No Websites Selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    dlg.DialogResult = DialogResult.OK;
+                    dlg.Close();
+                };
+
+                dlg.Controls.AddRange(new Control[] {
+                    lblHead, radAll, radSel, clb, btnAll, btnClear, txtCustom, btnAddSite, btnCancel, btnApply
+                });
+                dlg.CancelButton = btnCancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+
+                var result = new List<string>();
+                if (radSel.Checked)
+                {
+                    for (int i = 0; i < clb.CheckedItems.Count; i++)
+                    {
+                        result.Add(clb.CheckedItems[i].ToString());
+                    }
+                }
+                return result;
+            }
         }
 
         private bool IsPartnerEnabled()
@@ -2127,7 +2396,8 @@ namespace FocusGuardApp
                 ShowBanner("Choose a Regular Lockout duration between 1 minute and 72 hours.", true);
                 return;
             }
-            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocus(mins); },
+            var sites = new List<string>(_regNowDomains);
+            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocus(mins, sites); },
                 string.Format("Regular Lockout active for {0}.", FormatDurationShort(mins)));
         }
 
@@ -2150,7 +2420,8 @@ namespace FocusGuardApp
             string label = target.Date == now.Date
                 ? target.ToString("h:mm tt", CultureInfo.InvariantCulture)
                 : target.ToString("MMM dd, h:mm tt", CultureInfo.InvariantCulture);
-            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocusUntil(untilMs); },
+            var sites = new List<string>(_regNowDomains);
+            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocusUntil(untilMs, sites); },
                 "Regular Lockout active until " + label + ".");
         }
 
@@ -2169,6 +2440,7 @@ namespace FocusGuardApp
                 ShowBanner("Start time and End time cannot be identical.", true);
                 return;
             }
+            var sites = new List<string>(_regSchedDomains);
             if (_radRegDates.Checked)
             {
                 DateTime fromD = _dtpRegFromDate.Value.Date;
@@ -2182,8 +2454,10 @@ namespace FocusGuardApp
                 string startDate = fromD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 _txtRegSchedName.Text = "";
+                _regSchedDomains = new List<string>();
+                _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
                 RunApiAction("Adding Regular Lockout schedule...",
-                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly); },
+                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, sites); },
                     "Regular Lockout scheduled (" + FormatDateRangeLabel(startDate, endDate, repMonthly) + ", " + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
             else
@@ -2196,8 +2470,10 @@ namespace FocusGuardApp
                     return;
                 }
                 _txtRegSchedName.Text = "";
+                _regSchedDomains = new List<string>();
+                _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
                 RunApiAction("Adding Regular Lockout schedule...",
-                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false); },
+                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, sites); },
                     "Regular Lockout scheduled (" + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
         }
@@ -2260,9 +2536,12 @@ namespace FocusGuardApp
                 endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             }
 
+            var sites = new List<string>(_usageDomains);
             _txtUsageName.Text = "";
+            _usageDomains = new List<string>();
+            _lblUsageSites.Text = FormatTargetSitesSummary(_usageDomains);
             RunApiAction("Adding Usage-Based Lockout...",
-                delegate { return _api.AddUsageLockout(name, scope, limitMin, winMin, lockMin, activeMode, days, startDate, endDate, repMonthly); },
+                delegate { return _api.AddUsageLockout(name, scope, limitMin, winMin, lockMin, activeMode, days, startDate, endDate, repMonthly, sites); },
                 "Usage-Based Lockout rule added.");
         }
 
@@ -2304,6 +2583,7 @@ namespace FocusGuardApp
                 return;
             }
 
+            var sites = new List<string>(_schedDomains);
             if (_radSchedDates.Checked)
             {
                 DateTime fromD = _dtpSchedFromDate.Value.Date;
@@ -2317,8 +2597,10 @@ namespace FocusGuardApp
                 string startDate = fromD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 _txtSchedName.Text = "";
+                _schedDomains = new List<string>();
+                _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
                 RunApiAction("Adding date-range schedule...",
-                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly); },
+                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, sites); },
                     "Date schedule added (" + FormatDateRangeLabel(startDate, endDate, repMonthly) + ", " + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
             else
@@ -2331,8 +2613,10 @@ namespace FocusGuardApp
                     return;
                 }
                 _txtSchedName.Text = "";
+                _schedDomains = new List<string>();
+                _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
                 RunApiAction("Adding weekly schedule...",
-                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false); },
+                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, sites); },
                     "Weekly schedule added (" + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
         }
@@ -3223,7 +3507,7 @@ namespace FocusGuardApp
                         whenTxt = FormatDateRangeLabel(GetStr(r, "startDate", ""), GetStr(r, "endDate", ""), GetBool(r, "repeatMonthly"));
                     }
                     _lstUsageRules.Items.Add(string.Format(
-                        "{0}{1}  |  {2}  |  {3} / {4} in {5} -> Lock {6}  |  {7}",
+                        "{0}{1}  |  {2}  |  {3} / {4} in {5} -> Lock {6}  |  {7}  |  {8}",
                         rState,
                         GetStr(r, "name", ""),
                         scopeTxt,
@@ -3231,7 +3515,8 @@ namespace FocusGuardApp
                         FormatDurationShort((int)limMin),
                         FormatDurationShort((int)winMin),
                         FormatDurationShort((int)lockMin),
-                        whenTxt
+                        whenTxt,
+                        FormatRuleSitesBadge(r)
                     ));
                 }
                 if (selUsage >= 0 && selUsage < _lstUsageRules.Items.Count) _lstUsageRules.SelectedIndex = selUsage;
@@ -3393,7 +3678,7 @@ namespace FocusGuardApp
                         }
                         whenPart = string.Join(", ", dList.ToArray());
                     }
-                    _lstSchedules.Items.Add(state + GetStr(s, "name", "") + "  (" + timeRange + ")  |  " + whenPart);
+                    _lstSchedules.Items.Add(state + GetStr(s, "name", "") + "  (" + timeRange + ")  |  " + whenPart + "  |  " + FormatRuleSitesBadge(s));
                 }
                 if (selSched >= 0 && selSched < _lstSchedules.Items.Count) _lstSchedules.SelectedIndex = selSched;
                 _lstSchedules.EndUpdate();

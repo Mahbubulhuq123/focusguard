@@ -174,7 +174,10 @@ function renderSchedules() {
     const sub = document.createElement('div');
     sub.className = 'row-sub';
     const daysText = (s.days || []).map((d) => DAY_NAMES[d]).join(', ');
-    sub.textContent = `${s.start} - ${s.end}  |  ${daysText}`;
+    const targetSites = Array.isArray(s.blockedDomains) && s.blockedDomains.length > 0
+      ? `Sites: ${s.blockedDomains.join(', ')}`
+      : 'All Blocked Sites';
+    sub.textContent = `${s.start} - ${s.end}  |  ${daysText}  |  ${targetSites}`;
     meta.append(title, sub);
 
     const ctrls = document.createElement('div');
@@ -457,10 +460,15 @@ $('schedule-form').addEventListener('submit', async (e) => {
     $('sched-error').textContent = 'Select at least one day.';
     return;
   }
-  const next = [...(status.schedules || []), { name, start, end, days, enabled: true }];
+  const rawDomains = ($('sched-domains')?.value || '').trim();
+  const blockedDomains = rawDomains
+    ? rawDomains.split(',').map((x) => x.trim()).filter(Boolean)
+    : [];
+  const next = [...(status.schedules || []), { name, start, end, days, blockedDomains, enabled: true }];
   try {
     status = await api('/api/config', { method: 'PUT', body: { schedules: next }, auth: true });
     $('sched-name').value = '';
+    if ($('sched-domains')) $('sched-domains').value = '';
     renderStatus();
     showAlert(`Added schedule "${name}".`);
   } catch (err) {

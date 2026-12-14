@@ -75,7 +75,11 @@ class UsageMonitorService : Service() {
             for (rule in config.usageLockouts) {
                 if (!SchedulerEngine.isUsageRuleActiveNow(rule, now)) continue
                 val targets = when (rule.scope) {
-                    UsageScope.DISTRACTING_APPS -> config.blockedPackages.toSet()
+                    UsageScope.DISTRACTING_APPS -> if (rule.customTargets && rule.blockedPackages.isNotEmpty()) {
+                        rule.blockedPackages.toSet()
+                    } else {
+                        config.blockedPackages.toSet()
+                    }
                     UsageScope.ALL_BROWSERS -> FocusAccessibilityService.BROWSER_PACKAGES
                 }
                 if (targets.isEmpty()) continue

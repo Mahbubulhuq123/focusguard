@@ -36,17 +36,25 @@ namespace FocusGuardApp
             return Request("GET", "/api/status", null, false);
         }
 
-        public Dictionary<string, object> StartFocus(int minutes)
+        public Dictionary<string, object> StartFocus(int minutes, List<string> blockedDomains = null)
         {
             var body = new Dictionary<string, object>();
             body["minutes"] = minutes;
+            if (blockedDomains != null && blockedDomains.Count > 0)
+            {
+                body["blockedDomains"] = blockedDomains;
+            }
             return Request("POST", "/api/focus/start", body, false);
         }
 
-        public Dictionary<string, object> StartFocusUntil(long untilMs)
+        public Dictionary<string, object> StartFocusUntil(long untilMs, List<string> blockedDomains = null)
         {
             var body = new Dictionary<string, object>();
             body["untilMs"] = untilMs;
+            if (blockedDomains != null && blockedDomains.Count > 0)
+            {
+                body["blockedDomains"] = blockedDomains;
+            }
             return Request("POST", "/api/focus/start", body, false);
         }
 
@@ -78,7 +86,7 @@ namespace FocusGuardApp
             return Request("PUT", "/api/config", patch, true);
         }
 
-        public Dictionary<string, object> AddSchedule(string name, string type, string start, string end, List<int> days, string startDate, string endDate, bool repeatMonthly)
+        public Dictionary<string, object> AddSchedule(string name, string type, string start, string end, List<int> days, string startDate, string endDate, bool repeatMonthly, List<string> blockedDomains = null)
         {
             var body = new Dictionary<string, object>();
             body["name"] = name;
@@ -89,10 +97,11 @@ namespace FocusGuardApp
             body["startDate"] = startDate ?? "";
             body["endDate"] = endDate ?? "";
             body["repeatMonthly"] = repeatMonthly;
+            body["blockedDomains"] = blockedDomains ?? new List<string>();
             return Request("POST", "/api/schedules/add", body, false);
         }
 
-        public Dictionary<string, object> AddUsageLockout(string name, string scope, int limitMinutes, int windowMinutes, int lockoutMinutes, string activeMode, List<int> days, string startDate, string endDate, bool repeatMonthly)
+        public Dictionary<string, object> AddUsageLockout(string name, string scope, int limitMinutes, int windowMinutes, int lockoutMinutes, string activeMode, List<int> days, string startDate, string endDate, bool repeatMonthly, List<string> blockedDomains = null)
         {
             var body = new Dictionary<string, object>();
             body["name"] = name;
@@ -105,6 +114,7 @@ namespace FocusGuardApp
             body["startDate"] = startDate ?? "";
             body["endDate"] = endDate ?? "";
             body["repeatMonthly"] = repeatMonthly;
+            body["blockedDomains"] = blockedDomains ?? new List<string>();
             return Request("POST", "/api/usage-lockouts/add", body, false);
         }
 

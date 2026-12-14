@@ -1,6 +1,7 @@
 package com.focusguard.app
 
 import com.focusguard.app.core.AccessibilityNodeSnapshot
+import com.focusguard.app.core.WatchEducationVerdict
 import com.focusguard.app.core.YoutubeEducationFilter
 import com.focusguard.app.core.YoutubeScanSession
 import org.junit.Assert.assertEquals
@@ -110,5 +111,37 @@ class YoutubeEducationFilterTest {
 
         YoutubeScanSession.clear()
         assertTrue(YoutubeScanSession.capturedChannels.value.isEmpty())
+    }
+
+    @Test
+    fun watchClassifierSearchQueryAndCategoryAllowlistWork() {
+        assertEquals(
+            WatchEducationVerdict.EDUCATIONAL,
+            YoutubeEducationFilter.classifyWatchTexts(listOf("Kotlin Jetpack Compose Tutorial", "DevMaster", "Subscribe"))
+        )
+        assertEquals(
+            WatchEducationVerdict.EDUCATIONAL,
+            YoutubeEducationFilter.classifyWatchTexts(listOf("HSC পদার্থবিজ্ঞান অধ্যায় ৩", "Random Teacher", "12K views"))
+        )
+        assertEquals(
+            WatchEducationVerdict.DISTRACTION,
+            YoutubeEducationFilter.classifyWatchTexts(listOf("New Bangla Natok Comedy", "Entertainment Hub", "Subscribe"))
+        )
+        assertEquals(
+            WatchEducationVerdict.AMBIGUOUS,
+            YoutubeEducationFilter.classifyWatchTexts(listOf("Inside the Box", "Mystery Creator", "Subscribe", "1.2M views"))
+        )
+
+        val q = YoutubeEducationFilter.buildWatchSearchQuery(
+            listOf("Pause video", "Subscribe", "1.2M views", "Building a Raytracer", "Graphics Lab", "2 days ago")
+        )
+        assertEquals("Building a Raytracer Graphics Lab", q)
+
+        assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Education"))
+        assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Science \\u0026 Technology"))
+        assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Science & Technology"))
+        assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Gaming"))
+        assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Entertainment"))
+        assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Music"))
     }
 }

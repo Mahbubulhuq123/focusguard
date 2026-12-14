@@ -61,15 +61,29 @@ object SchedulerEngine {
         var active = false
         var bestEnd = 0L
         var label = ""
+        var allTargets = false
+        val targetedDomains = LinkedHashSet<String>()
+        val targetedPackages = LinkedHashSet<String>()
+
+        fun absorbTargets(custom: Boolean, domains: List<String>, packages: List<String>) {
+            if (!custom) {
+                allTargets = true
+                return
+            }
+            domains.forEach { d -> d.trim().lowercase(Locale.US).takeIf { it.isNotEmpty() }?.let { targetedDomains.add(it) } }
+            packages.forEach { p -> p.trim().takeIf { it.isNotEmpty() }?.let { targetedPackages.add(it) } }
+        }
 
         if (config.usageLockUntilMs > nowMs) {
             active = true
             bestEnd = config.usageLockUntilMs
             label = config.usageLockLabel.ifBlank { "Usage-Based Lockout" }
+            absorbTargets(config.usageLockCustomTargets, config.usageLockDomains, config.usageLockPackages)
         }
 
         if (config.quickLockUntilMs > nowMs) {
             active = true
+            absorbTargets(config.quickLockCustomTargets, config.quickLockDomains, config.quickLockPackages)
             if (config.quickLockUntilMs > bestEnd) {
                 bestEnd = config.quickLockUntilMs
                 label = "Regular Lockout"
@@ -82,6 +96,7 @@ object SchedulerEngine {
             val endMs = matchScheduleWindowEndMs(rule, zdt, zoneId)
             if (endMs != null && endMs > nowMs) {
                 active = true
+                absorbTargets(rule.customTargets, rule.blockedDomains, rule.blockedPackages)
                 if (endMs > bestEnd) {
                     bestEnd = endMs
                     label = rule.name
@@ -89,7 +104,29 @@ object SchedulerEngine {
             }
         }
 
-        return ActiveStatus(active = active, reasonLabel = label, endsAtMs = bestEnd)
+        val effectiveDomains = if (!active) {
+            emptyList()
+        } else if (allTargets) {
+            (config.blockedDomains + targetedDomains).distinct()
+        } else {
+            targetedDomains.toList()
+        }
+
+        val effectivePackages = if (!active) {
+            emptyList()
+        } else if (allTargets) {
+            (config.blockedPackages + targetedPackages).distinct()
+        } else {
+            targetedPackages.toList()
+        }
+
+        return ActiveStatus(
+            active = active,
+            reasonLabel = label,
+            endsAtMs = bestEnd,
+            effectiveBlockedDomains = effectiveDomains,
+            effectiveBlockedPackages = effectivePackages
+        )
     }
 
     fun isUsageRuleActiveNow(

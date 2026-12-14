@@ -16,6 +16,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.focusguard.app.core.AccessibilityNodeSnapshot
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.SchedulerEngine
@@ -59,6 +61,8 @@ class FocusAccessibilityService : AccessibilityService() {
         private const val ALERT_COOLDOWN_MS = 120_000L
         private const val BLOCK_DEBOUNCE_MS = 1200L
         private const val PAUSE_BEFORE_LEAVE_MS = 220L
+        private const val VERIFY_CACHE_TTL_MS = 30 * 60_000L
+        private const val VERIFY_FAIL_TTL_MS = 60_000L
     }
 
     private fun isYoutubeClientPackage(pkg: String): Boolean =
@@ -70,6 +74,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastBlockTriggeredMs = 0L
     private var activeAudioFocusRequest: AudioFocusRequest? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val verifyExecutor = Executors.newFixedThreadPool(2)
+    private val videoVerifyCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    private val inFlightVideoChecks = ConcurrentHashMap.newKeySet<String>()
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -141,8 +148,8 @@ class FocusAccessibilityService : AccessibilityService() {
         val status = SchedulerEngine.evaluateActiveState(config, now)
         if (!status.active) return
 
-        // 2a. Blocked Distracting Apps
-        if (config.blockedPackages.contains(pkg)) {
+        // 2a. Blocked Distracting Apps (uses active rule's effective target apps)
+        if (status.effectiveBlockedPackages.contains(pkg)) {
             performGlobalAction(GLOBAL_ACTION_HOME)
             launchBlockedScreen(
                 target = pkg,
@@ -152,13 +159,13 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2b. Browser Website Blocking
-        if (pkg in BROWSER_PACKAGES && config.blockedDomains.isNotEmpty()) {
+        // 2b. Browser Website Blocking (uses active rule's effective target websites)
+        if (pkg in BROWSER_PACKAGES && status.effectiveBlockedDomains.isNotEmpty()) {
             val root = rootInActiveWindow ?: return
             val urls = mutableListOf<String>()
             collectUrlBarTexts(root, urls, maxNodes = 80)
             for (rawUrl in urls) {
-                val matched = DomainAndYoutubeMatcher.urlMatchesBlockedDomains(rawUrl, config.blockedDomains)
+                val matched = DomainAndYoutubeMatcher.urlMatchesBlockedDomains(rawUrl, status.effectiveBlockedDomains)
                 if (matched != null) {
                     performGlobalAction(GLOBAL_ACTION_HOME)
                     launchBlockedScreen(
@@ -194,6 +201,9 @@ class FocusAccessibilityService : AccessibilityService() {
                         endsAtMs = status.endsAtMs
                     )
                 }
+                YoutubeDecision.CHECK_EDUCATIONAL -> {
+                    handleAmbiguousYoutubeVideo(root, texts, status.endsAtMs)
+                }
                 YoutubeDecision.ALLOW -> Unit
             }
         }
@@ -203,8 +213,70 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        verifyExecutor.shutdownNow()
         abandonServiceAudioFocus()
         super.onDestroy()
+    }
+
+    private fun handleAmbiguousYoutubeVideo(
+        root: AccessibilityNodeInfo,
+        texts: List<String>,
+        endsAtMs: Long
+    ) {
+        val query = YoutubeEducationFilter.buildWatchSearchQuery(texts)
+        if (query.length < 3) return
+        val key = query.lowercase()
+        val now = System.currentTimeMillis()
+        val cached = videoVerifyCache[key]
+        if (cached != null && cached.second > now) {
+            if (!cached.first) {
+                stopPlaybackAndBlock(
+                    root = root,
+                    target = "Non-Educational YouTube Video",
+                    reason = "YouTube Educational-Only Mode",
+                    endsAtMs = endsAtMs
+                )
+            }
+            return
+        }
+
+        if (!inFlightVideoChecks.add(key)) return
+        if (videoVerifyCache.size > 120) {
+            videoVerifyCache.clear()
+        }
+        verifyExecutor.execute {
+            try {
+                val onlineAllowed = YoutubeEducationFilter.verifyVideoCategoryOnline(query)
+                val allowed = onlineAllowed == true
+                val ttl = if (onlineAllowed != null) VERIFY_CACHE_TTL_MS else VERIFY_FAIL_TTL_MS
+                videoVerifyCache[key] = allowed to (System.currentTimeMillis() + ttl)
+                if (!allowed) {
+                    mainHandler.post {
+                        val curRoot = rootInActiveWindow ?: return@post
+                        val curPkg = curRoot.packageName?.toString() ?: return@post
+                        if (!isYoutubeClientPackage(curPkg)) return@post
+                        val repo = ConfigRepository.getInstance(this)
+                        val curCfg = repo.config.value
+                        val curStatus = SchedulerEngine.evaluateActiveState(curCfg)
+                        if (!curStatus.active || !curCfg.youtube.enabled) return@post
+                        val curTexts = mutableListOf<String>()
+                        val curIds = mutableListOf<String>()
+                        collectYoutubeWatchTextsAndIds(curRoot, curTexts, curIds, maxNodes = 450)
+                        val curDecision = DomainAndYoutubeMatcher.evaluateYoutubeScreen(curTexts, curIds, curCfg.youtube)
+                        if (curDecision == YoutubeDecision.BLOCK_VIDEO || curDecision == YoutubeDecision.CHECK_EDUCATIONAL) {
+                            stopPlaybackAndBlock(
+                                root = curRoot,
+                                target = "Non-Educational YouTube Video",
+                                reason = "YouTube Educational-Only Mode",
+                                endsAtMs = curStatus.endsAtMs
+                            )
+                        }
+                    }
+                }
+            } finally {
+                inFlightVideoChecks.remove(key)
+            }
+        }
     }
 
     private fun stopPlaybackAndBlock(

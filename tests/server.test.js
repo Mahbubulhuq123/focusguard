@@ -1116,3 +1116,90 @@ test('POST /api/maintenance/self-update returns 409 while updating.lock is activ
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('per-schedule and per-lockout website selection enforces effectiveBlockedDomains and prevents weakening active locks', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-targets-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken
+  }), secretKey);
+
+  // Local Monday 2026-12-07 10:30 AM (works in every timezone including UTC)
+  let fakeNow = new Date(2026, 11, 7, 10, 30, 0).getTime();
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true, nowFn: () => fakeNow });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    // 1. Add a schedule targeting ONLY reddit.com
+    const sRes = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Reddit Study Window',
+        type: 'weekly',
+        days: [1],
+        start: '10:00',
+        end: '12:00',
+        blockedDomains: ['https://reddit.com/r/all']
+      })
+    });
+    assert.equal(sRes.status, 200);
+    const st1 = await sRes.json();
+    assert.equal(st1.active, true);
+    assert.deepEqual(st1.effectiveBlockedDomains, ['reddit.com']);
+
+    // 2. Start a targeted Regular Lockout for facebook.com -> union becomes ['facebook.com', 'reddit.com']
+    const fRes = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes: 30, blockedDomains: ['facebook.com'] })
+    });
+    assert.equal(fRes.status, 200);
+    const st2 = await fRes.json();
+    assert.deepEqual(st2.effectiveBlockedDomains.sort(), ['facebook.com', 'reddit.com']);
+
+    // 3. Starting an All-Sites lockout merges to all global sites, and a subsequent narrower lockout CANNOT weaken it
+    const allRes = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes: 45 })
+    });
+    assert.equal(allRes.status, 200);
+    const stAll = await allRes.json();
+    assert.ok(stAll.effectiveBlockedDomains.includes('instagram.com'));
+
+    const narrowRes = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes: 50, blockedDomains: ['x.com'] })
+    });
+    assert.equal(narrowRes.status, 200);
+    const stStillAll = await narrowRes.json();
+    assert.deepEqual(stStillAll.quickFocusDomains, []);
+    assert.ok(stStillAll.effectiveBlockedDomains.includes('instagram.com'));
+
+    // 4. Add a usage-based lockout targeting ONLY twitch.tv
+    const uRes = await fetch(`${base}/api/usage-lockouts/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Twitch Cap',
+        scope: 'distracting_sites',
+        limitMinutes: 15,
+        windowMinutes: 60,
+        lockoutMinutes: 30,
+        blockedDomains: ['twitch.tv']
+      })
+    });
+    assert.equal(uRes.status, 200);
+    const stU = await uRes.json();
+    assert.deepEqual(stU.usageLockouts.find((r) => r.name === 'Twitch Cap').blockedDomains, ['twitch.tv']);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

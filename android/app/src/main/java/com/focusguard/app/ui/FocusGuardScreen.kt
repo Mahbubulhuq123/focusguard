@@ -72,6 +72,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.focusguard.app.core.AppCatalog
+import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.InstalledApp
 import com.focusguard.app.core.PairStartResult
 import com.focusguard.app.core.PairStatusResult
@@ -139,6 +140,13 @@ fun FocusGuardRoot(
     var updateProgress by remember { mutableIntStateOf(0) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
+    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        installedApps = withContext(Dispatchers.IO) {
+            AppCatalog.loadLaunchableApps(context)
+        }
+    }
 
     fun requestConfirmedAction(title: String, message: String, confirmText: String = "Yes, I'm Sure — Continue", onConfirmed: () -> Unit) {
         pendingConfirm = PendingConfirm(title, message, confirmText, onConfirmed)
@@ -367,9 +375,9 @@ fun FocusGuardRoot(
                     onConfirmAction = ::requestConfirmedAction,
                     onNotify = ::showStatus
                 )
-                1 -> LockoutsTab(config, effectiveUnlocked, repo, ::showStatus)
-                2 -> SchedulesTab(config, effectiveUnlocked, repo, ::showStatus)
-                3 -> BlockingTab(config, effectiveUnlocked, repo, ::showStatus)
+                1 -> LockoutsTab(config, effectiveUnlocked, installedApps, repo, ::showStatus)
+                2 -> SchedulesTab(config, effectiveUnlocked, installedApps, repo, ::showStatus)
+                3 -> BlockingTab(config, effectiveUnlocked, installedApps, repo, ::showStatus)
                 4 -> ShieldTab(
                     config = config,
                     unlocked = unlocked,
@@ -524,6 +532,11 @@ private fun OverviewTab(
         if (status.active) {
             val endTxt = SchedulerEngine.formatTimestamp12h(status.endsAtMs)
             Text("${status.reasonLabel} • Until $endTxt", color = FgText, fontSize = 14.sp)
+            Text(
+                "${status.effectiveBlockedPackages.size} apps • ${status.effectiveBlockedDomains.size} websites locked right now",
+                color = FgMuted,
+                fontSize = 12.sp
+            )
             if (unlocked && (config.quickLockUntilMs > System.currentTimeMillis() || config.usageLockUntilMs > System.currentTimeMillis())) {
                 OutlinedButton(
                     onClick = {
@@ -629,26 +642,50 @@ private fun PermRow(label: String, granted: Boolean, onFix: () -> Unit) {
 private fun LockoutsTab(
     config: FocusConfig,
     unlocked: Boolean,
+    installedApps: List<InstalledApp>,
     repo: ConfigRepository,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val appLabelByPkg = remember(installedApps) { installedApps.associate { it.packageName to it.label } }
     var customHours by remember { mutableStateOf("1") }
     var customMins by remember { mutableStateOf("30") }
     var untilDate by remember { mutableStateOf(LocalDate.now().toString()) }
     var untilHour12 by remember { mutableStateOf("10") }
     var untilMin by remember { mutableStateOf("00") }
     var untilAmPm by remember { mutableStateOf("PM") }
+    var regCustomTargets by remember { mutableStateOf(false) }
+    var regSelectedDomains by remember { mutableStateOf<List<String>>(emptyList()) }
+    var regSelectedPackages by remember { mutableStateOf<List<String>>(emptyList()) }
 
     SectionCard("Regular Lockout (Lock Now / Until Time)") {
         Text("Starts immediately without Partner OTP.", color = FgMuted, fontSize = 12.sp)
+        RuleTargetSelector(
+            title = "What should this Regular Lockout block?",
+            config = config,
+            installedApps = installedApps,
+            customTargets = regCustomTargets,
+            onCustomTargetsChange = { regCustomTargets = it },
+            selectedDomains = regSelectedDomains,
+            onSelectedDomainsChange = { regSelectedDomains = it },
+            selectedPackages = regSelectedPackages,
+            onSelectedPackagesChange = { regSelectedPackages = it },
+            onNotify = onNotify
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("25m" to 25, "50m" to 50, "2h" to 120, "4h" to 240).forEach { (label, mins) ->
                 Button(
                     onClick = {
-                        repo.startRegularLockout(System.currentTimeMillis() + mins * 60_000L)
-                        runCatching { UsageMonitorService.start(context) }
-                        onNotify("Locked for $label!", false)
+                        runCatching {
+                            repo.startRegularLockout(
+                                untilMs = System.currentTimeMillis() + mins * 60_000L,
+                                customTargets = regCustomTargets,
+                                domains = regSelectedDomains,
+                                packages = regSelectedPackages
+                            )
+                            UsageMonitorService.start(context)
+                            onNotify("Locked for $label!", false)
+                        }.onFailure { onNotify(it.message ?: "Select at least one app or website.", true) }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                     modifier = Modifier.weight(1f)
@@ -678,9 +715,16 @@ private fun LockoutsTab(
                     if (totalMins !in 1..4320) {
                         onNotify("Enter between 1 min and 72 hours.", true)
                     } else {
-                        repo.startRegularLockout(System.currentTimeMillis() + totalMins * 60_000L)
-                        runCatching { UsageMonitorService.start(context) }
-                        onNotify("Regular Lockout started (${totalMins}m)!", false)
+                        runCatching {
+                            repo.startRegularLockout(
+                                untilMs = System.currentTimeMillis() + totalMins * 60_000L,
+                                customTargets = regCustomTargets,
+                                domains = regSelectedDomains,
+                                packages = regSelectedPackages
+                            )
+                            UsageMonitorService.start(context)
+                            onNotify("Regular Lockout started (${totalMins}m)!", false)
+                        }.onFailure { onNotify(it.message ?: "Select at least one app or website.", true) }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
@@ -724,7 +768,12 @@ private fun LockoutsTab(
                     val minOfDay = parse12hToMinute(untilHour12, untilMin, untilAmPm)
                     val targetMs = LocalDateTime.of(d.year, d.monthValue, d.dayOfMonth, minOfDay / 60, minOfDay % 60)
                         .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    repo.startRegularLockout(targetMs)
+                    repo.startRegularLockout(
+                        untilMs = targetMs,
+                        customTargets = regCustomTargets,
+                        domains = regSelectedDomains,
+                        packages = regSelectedPackages
+                    )
                     UsageMonitorService.start(context)
                     onNotify("Locked until ${SchedulerEngine.formatTimestamp12h(targetMs)}!", false)
                 }.onFailure { onNotify(it.message ?: "Invalid date or time.", true) }
@@ -747,6 +796,9 @@ private fun LockoutsTab(
     var uStartDate by remember { mutableStateOf(LocalDate.now().toString()) }
     var uEndDate by remember { mutableStateOf(LocalDate.now().plusDays(6).toString()) }
     var uRepeatMonthly by remember { mutableStateOf(false) }
+    var uCustomTargets by remember { mutableStateOf(false) }
+    var uSelectedDomains by remember { mutableStateOf<List<String>>(emptyList()) }
+    var uSelectedPackages by remember { mutableStateOf<List<String>>(emptyList()) }
 
     SectionCard("Usage-Based Lockouts (Add Without OTP)") {
         OutlinedTextField(
@@ -818,8 +870,24 @@ private fun LockoutsTab(
                 Text("Repeat these monthdays every month", color = FgText, fontSize = 13.sp)
             }
         }
+        RuleTargetSelector(
+            title = "Apps & Websites for this Usage Lockout:",
+            config = config,
+            installedApps = installedApps,
+            customTargets = uCustomTargets,
+            onCustomTargetsChange = { uCustomTargets = it },
+            selectedDomains = uSelectedDomains,
+            onSelectedDomainsChange = { uSelectedDomains = it },
+            selectedPackages = uSelectedPackages,
+            onSelectedPackagesChange = { uSelectedPackages = it },
+            onNotify = onNotify
+        )
         Button(
             onClick = {
+                if (uCustomTargets && uSelectedDomains.isEmpty() && uSelectedPackages.isEmpty()) {
+                    onNotify("Select at least one app or website, or choose All Blocked Apps & Sites.", true)
+                    return@Button
+                }
                 val lim = uLimit.toIntOrNull() ?: 20
                 val win = uWindow.toIntOrNull() ?: 60
                 val lck = uLock.toIntOrNull() ?: 30
@@ -834,10 +902,16 @@ private fun LockoutsTab(
                         days = uDays,
                         startDate = uStartDate.trim(),
                         endDate = uEndDate.trim(),
-                        repeatMonthly = uRepeatMonthly
+                        repeatMonthly = uRepeatMonthly,
+                        customTargets = uCustomTargets,
+                        blockedDomains = if (uCustomTargets) uSelectedDomains else emptyList(),
+                        blockedPackages = if (uCustomTargets) uSelectedPackages else emptyList()
                     )
                 )
                 uName = ""
+                uCustomTargets = false
+                uSelectedDomains = emptyList()
+                uSelectedPackages = emptyList()
                 onNotify("Usage-Based Lockout added!", false)
             },
             colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
@@ -863,6 +937,11 @@ private fun LockoutsTab(
                         ActiveMode.DATE_RANGE -> if (rule.repeatMonthly) "Monthly (${rule.startDate.takeLast(2)}-${rule.endDate.takeLast(2)})" else "${rule.startDate} to ${rule.endDate}"
                     }
                     Text("$scopeTxt • >${rule.limitMinutes}m in ${rule.windowMinutes}m -> Lock ${rule.lockoutMinutes}m • $modeTxt", color = FgMuted, fontSize = 11.sp)
+                    Text(
+                        formatTargetsBadge(rule.customTargets, rule.blockedPackages, rule.blockedDomains, appLabelByPkg),
+                        color = FgTeal,
+                        fontSize = 11.sp
+                    )
                 }
                 IconButton(onClick = {
                     runCatching { repo.removeUsageLockout(rule.id) }
@@ -881,9 +960,11 @@ private fun LockoutsTab(
 private fun SchedulesTab(
     config: FocusConfig,
     unlocked: Boolean,
+    installedApps: List<InstalledApp>,
     repo: ConfigRepository,
     onNotify: (String, Boolean) -> Unit
 ) {
+    val appLabelByPkg = remember(installedApps) { installedApps.associate { it.packageName to it.label } }
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(ScheduleType.WEEKLY) }
     var days by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
@@ -896,6 +977,9 @@ private fun SchedulesTab(
     var endHr by remember { mutableStateOf("1") }
     var endMin by remember { mutableStateOf("00") }
     var endAmPm by remember { mutableStateOf("PM") }
+    var schedCustomTargets by remember { mutableStateOf(false) }
+    var schedSelectedDomains by remember { mutableStateOf<List<String>>(emptyList()) }
+    var schedSelectedPackages by remember { mutableStateOf<List<String>>(emptyList()) }
 
     SectionCard("Add Schedule (12-Hour Time, No OTP Needed)") {
         OutlinedTextField(
@@ -944,8 +1028,25 @@ private fun SchedulesTab(
             FilterChip(selected = true, onClick = { endAmPm = if (endAmPm == "AM") "PM" else "AM" }, label = { Text(endAmPm) })
         }
 
+        RuleTargetSelector(
+            title = "Apps & Websites for this Schedule:",
+            config = config,
+            installedApps = installedApps,
+            customTargets = schedCustomTargets,
+            onCustomTargetsChange = { schedCustomTargets = it },
+            selectedDomains = schedSelectedDomains,
+            onSelectedDomainsChange = { schedSelectedDomains = it },
+            selectedPackages = schedSelectedPackages,
+            onSelectedPackagesChange = { schedSelectedPackages = it },
+            onNotify = onNotify
+        )
+
         Button(
             onClick = {
+                if (schedCustomTargets && schedSelectedDomains.isEmpty() && schedSelectedPackages.isEmpty()) {
+                    onNotify("Select at least one app or website, or choose All Blocked Apps & Sites.", true)
+                    return@Button
+                }
                 runCatching {
                     val sm = parse12hToMinute(startHr, startMin, startAmPm)
                     val em = parse12hToMinute(endHr, endMin, endAmPm)
@@ -962,10 +1063,16 @@ private fun SchedulesTab(
                             endDate = endDate.trim().ifBlank { startDate.trim() },
                             repeatMonthly = repeatMonthly,
                             startMinute = sm,
-                            endMinute = em
+                            endMinute = em,
+                            customTargets = schedCustomTargets,
+                            blockedDomains = if (schedCustomTargets) schedSelectedDomains else emptyList(),
+                            blockedPackages = if (schedCustomTargets) schedSelectedPackages else emptyList()
                         )
                     )
                     name = ""
+                    schedCustomTargets = false
+                    schedSelectedDomains = emptyList()
+                    schedSelectedPackages = emptyList()
                     onNotify("Schedule added!", false)
                 }.onFailure { onNotify(it.message ?: "Invalid schedule input.", true) }
             },
@@ -999,6 +1106,11 @@ private fun SchedulesTab(
                         "${s.startDate} to ${s.endDate}"
                     }
                     Text("$rangeTxt • $whenTxt", color = FgMuted, fontSize = 12.sp)
+                    Text(
+                        formatTargetsBadge(s.customTargets, s.blockedPackages, s.blockedDomains, appLabelByPkg),
+                        color = FgTeal,
+                        fontSize = 11.sp
+                    )
                 }
                 Switch(
                     checked = s.enabled,
@@ -1024,6 +1136,7 @@ private fun SchedulesTab(
 private fun BlockingTab(
     config: FocusConfig,
     unlocked: Boolean,
+    installedApps: List<InstalledApp>,
     repo: ConfigRepository,
     onNotify: (String, Boolean) -> Unit
 ) {
@@ -1031,7 +1144,6 @@ private fun BlockingTab(
     val scope = rememberCoroutineScope()
     var domainInput by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
-    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var showBrowseApps by remember { mutableStateOf(false) }
     var ytInput by remember { mutableStateOf("") }
     var ytFilter by remember { mutableStateOf("") }
@@ -1039,12 +1151,6 @@ private fun BlockingTab(
     var showYtScanner by remember { mutableStateOf(false) }
     var importedChannels by remember { mutableStateOf<List<ScannedChannel>?>(null) }
     var importedLabel by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        installedApps = withContext(Dispatchers.IO) {
-            AppCatalog.loadLaunchableApps(context)
-        }
-    }
 
     val appLabelByPkg = remember(installedApps) {
         installedApps.associate { it.packageName to it.label }
@@ -1243,6 +1349,19 @@ private fun BlockingTab(
                 checked = config.youtube.blockShorts,
                 onCheckedChange = {
                     runCatching { repo.updateYoutubeFlags(blockShorts = it) }
+                        .onFailure { err -> onNotify(err.message ?: "Unlock required.", true) }
+                }
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Auto-allow Educational & Coding videos", color = FgText, fontSize = 13.sp)
+                Text("Checks non-subscribed videos and allows study/coding lectures", color = FgMuted, fontSize = 11.sp)
+            }
+            Switch(
+                checked = config.youtube.allowEducationalVideos,
+                onCheckedChange = {
+                    runCatching { repo.updateYoutubeFlags(allowEducationalVideos = it) }
                         .onFailure { err -> onNotify(err.message ?: "Unlock required.", true) }
                 }
             )
@@ -2102,6 +2221,198 @@ private fun UnlockDialog(
             TextButton(onClick = onDismiss) { Text("Cancel", color = FgMuted) }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RuleTargetSelector(
+    title: String,
+    config: FocusConfig,
+    installedApps: List<InstalledApp>,
+    customTargets: Boolean,
+    onCustomTargetsChange: (Boolean) -> Unit,
+    selectedDomains: List<String>,
+    onSelectedDomainsChange: (List<String>) -> Unit,
+    selectedPackages: List<String>,
+    onSelectedPackagesChange: (List<String>) -> Unit,
+    onNotify: (String, Boolean) -> Unit
+) {
+    var domainDraft by remember { mutableStateOf("") }
+    var appQuery by remember { mutableStateOf("") }
+    val appLabelByPkg = remember(installedApps) { installedApps.associate { it.packageName to it.label } }
+    val selectedPkgSet = remember(selectedPackages) { selectedPackages.toSet() }
+    val appSuggestions = remember(installedApps, appQuery, selectedPkgSet) {
+        AppCatalog.filterSuggestions(installedApps, appQuery, selectedPkgSet, limit = 6)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(FgBg, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(title, color = FgMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(
+                selected = !customTargets,
+                onClick = { onCustomTargetsChange(false) },
+                label = { Text("All Blocked Apps & Sites", fontSize = 11.sp) }
+            )
+            FilterChip(
+                selected = customTargets,
+                onClick = { onCustomTargetsChange(true) },
+                label = { Text("Select Specific Apps / Sites", fontSize = 11.sp) }
+            )
+        }
+
+        if (customTargets) {
+            Text(
+                "Websites (${selectedDomains.size} selected):",
+                color = FgMuted,
+                fontSize = 11.sp
+            )
+            val domainPool = remember(config.blockedDomains, selectedDomains) {
+                (config.blockedDomains + selectedDomains).distinct()
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                domainPool.forEach { d ->
+                    val picked = selectedDomains.contains(d)
+                    FilterChip(
+                        selected = picked,
+                        onClick = {
+                            onSelectedDomainsChange(if (picked) selectedDomains - d else selectedDomains + d)
+                        },
+                        label = { Text(d, fontSize = 11.sp) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = domainDraft,
+                    onValueChange = { domainDraft = it },
+                    label = { Text("Add website (e.g. reddit.com)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val norm = DomainAndYoutubeMatcher.normalizeDomain(domainDraft)
+                        if (norm == null) {
+                            onNotify("Invalid domain (example: reddit.com).", true)
+                        } else {
+                            if (!selectedDomains.contains(norm)) {
+                                onSelectedDomainsChange(selectedDomains + norm)
+                            }
+                            domainDraft = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("+")
+                }
+            }
+
+            Text(
+                "Apps (${selectedPackages.size} selected):",
+                color = FgMuted,
+                fontSize = 11.sp
+            )
+            val pkgPool = remember(config.blockedPackages, selectedPackages) {
+                (config.blockedPackages + selectedPackages).distinct()
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pkgPool.forEach { p ->
+                    val picked = selectedPackages.contains(p)
+                    val label = appLabelByPkg[p] ?: p
+                    FilterChip(
+                        selected = picked,
+                        onClick = {
+                            onSelectedPackagesChange(if (picked) selectedPackages - p else selectedPackages + p)
+                        },
+                        label = { Text(label, fontSize = 11.sp) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = appQuery,
+                    onValueChange = { appQuery = it },
+                    label = { Text("Search installed app by name...") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val resolved = AppCatalog.resolveInputToPackage(appQuery, installedApps, selectedPkgSet)
+                        if (resolved == null) {
+                            onNotify("No matching app found for \"$appQuery\".", true)
+                        } else {
+                            if (!selectedPackages.contains(resolved)) {
+                                onSelectedPackagesChange(selectedPackages + resolved)
+                            }
+                            appQuery = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
+                ) {
+                    Text("+")
+                }
+            }
+            if (appQuery.isNotBlank() && appSuggestions.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    appSuggestions.forEach { app ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(FgSurface, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (!selectedPackages.contains(app.packageName)) {
+                                        onSelectedPackagesChange(selectedPackages + app.packageName)
+                                    }
+                                    appQuery = ""
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(app.label, color = FgText, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text("+ Select", color = FgTeal, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            val total = selectedDomains.size + selectedPackages.size
+            Text(
+                text = if (total == 0) "Pick at least 1 app or website above."
+                else "Selected: ${selectedPackages.size} app${if (selectedPackages.size == 1) "" else "s"}, ${selectedDomains.size} website${if (selectedDomains.size == 1) "" else "s"}",
+                color = if (total == 0) FgAmber else FgTeal,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+private fun formatTargetsBadge(
+    customTargets: Boolean,
+    packages: List<String>,
+    domains: List<String>,
+    appLabelByPkg: Map<String, String>
+): String {
+    if (!customTargets) return "Targets: All Blocked Apps & Sites"
+    val parts = mutableListOf<String>()
+    if (packages.isNotEmpty()) {
+        val names = packages.take(2).map { appLabelByPkg[it] ?: it }
+        val extra = if (packages.size > 2) " +${packages.size - 2}" else ""
+        parts.add("Apps: ${names.joinToString(", ")}$extra")
+    }
+    if (domains.isNotEmpty()) {
+        val sites = domains.take(2).joinToString(", ")
+        val extra = if (domains.size > 2) " +${domains.size - 2}" else ""
+        parts.add("Sites: $sites$extra")
+    }
+    return if (parts.isEmpty()) "Targets: Custom (none)" else "Targets: ${parts.joinToString(" • ")}"
 }
 
 @Composable

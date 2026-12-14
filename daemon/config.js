@@ -85,8 +85,10 @@ function createDefaultConfig({ passwordHash = '', recoveryHash, heartbeatToken, 
     shieldLocked: false,
     extensionsUnlockUntil: 0,
     quickFocusUntil: 0,
+    quickFocusDomains: [],
     usageLockoutUntil: 0,
     usageLockoutName: '',
+    usageLockoutDomains: [],
     partner: defaultPartnerConfig(),
     blockedDomains: [...DEFAULT_DOMAINS],
     schedules: [
@@ -99,6 +101,7 @@ function createDefaultConfig({ passwordHash = '', recoveryHash, heartbeatToken, 
         endDate: '',
         start: '09:00',
         end: '17:00',
+        blockedDomains: [],
         enabled: false
       }
     ],
@@ -192,6 +195,8 @@ function loadConfig(dataDir) {
         config.partner.provider = 'password';
       }
     }
+    if (!Array.isArray(config.quickFocusDomains)) config.quickFocusDomains = [];
+    if (!Array.isArray(config.usageLockoutDomains)) config.usageLockoutDomains = [];
     if (!Array.isArray(config.usageLockouts)) config.usageLockouts = [];
     config.usageLockouts = config.usageLockouts.map((r) => ({
       ...r,
@@ -199,7 +204,8 @@ function loadConfig(dataDir) {
       days: Array.isArray(r && r.days) ? r.days : [],
       startDate: r && typeof r.startDate === 'string' ? r.startDate : '',
       endDate: r && typeof r.endDate === 'string' ? r.endDate : '',
-      repeatMonthly: Boolean(r && r.repeatMonthly)
+      repeatMonthly: Boolean(r && r.repeatMonthly),
+      blockedDomains: Array.isArray(r && r.blockedDomains) ? r.blockedDomains : []
     }));
     if (!Number.isFinite(Number(config.usageLockoutUntil))) config.usageLockoutUntil = 0;
     if (typeof config.usageLockoutName !== 'string') config.usageLockoutName = '';
@@ -209,7 +215,8 @@ function loadConfig(dataDir) {
         type: s && s.type === 'date_range' ? 'date_range' : 'weekly',
         startDate: s && typeof s.startDate === 'string' ? s.startDate : '',
         endDate: s && typeof s.endDate === 'string' ? s.endDate : '',
-        repeatMonthly: Boolean(s && s.repeatMonthly)
+        repeatMonthly: Boolean(s && s.repeatMonthly),
+        blockedDomains: Array.isArray(s && s.blockedDomains) ? s.blockedDomains : []
       }));
     }
     return { config, secretKey, configTampered: !valid, error: valid ? null : 'Config HMAC mismatch' };
@@ -264,6 +271,21 @@ function dedupeChannels(list) {
   return out;
 }
 
+function sanitizeDomainList(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const cleaned = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const d = normalizeDomain(raw);
+    if (!d) throw new Error(`Invalid domain: ${raw}`);
+    if (!seen.has(d)) {
+      seen.add(d);
+      cleaned.push(d);
+    }
+  }
+  return cleaned;
+}
+
 function validateConfigUpdate(patch, current) {
   if (!patch || typeof patch !== 'object') throw new Error('Invalid config payload');
   const next = {
@@ -281,17 +303,7 @@ function validateConfigUpdate(patch, current) {
   }
 
   if (Array.isArray(patch.blockedDomains)) {
-    const cleaned = [];
-    const seen = new Set();
-    for (const raw of patch.blockedDomains) {
-      const d = normalizeDomain(raw);
-      if (!d) throw new Error(`Invalid domain: ${raw}`);
-      if (!seen.has(d)) {
-        seen.add(d);
-        cleaned.push(d);
-      }
-    }
-    next.blockedDomains = cleaned;
+    next.blockedDomains = sanitizeDomainList(patch.blockedDomains);
   }
 
   if (Array.isArray(patch.schedules)) {
@@ -306,6 +318,7 @@ function validateConfigUpdate(patch, current) {
       if (s.start === s.end) {
         throw new Error(`Start and end time cannot be identical for "${name}"`);
       }
+      const ruleDomains = sanitizeDomainList(s.blockedDomains);
       const type = s.type === 'date_range' ? 'date_range' : 'weekly';
       if (type === 'date_range') {
         const startDate = String(s.startDate || '').trim();
@@ -327,6 +340,7 @@ function validateConfigUpdate(patch, current) {
           repeatMonthly,
           start: s.start,
           end: s.end,
+          blockedDomains: ruleDomains,
           enabled: Boolean(s.enabled)
         });
       } else {
@@ -344,6 +358,7 @@ function validateConfigUpdate(patch, current) {
           repeatMonthly: false,
           start: s.start,
           end: s.end,
+          blockedDomains: ruleDomains,
           enabled: Boolean(s.enabled)
         });
       }
@@ -394,6 +409,7 @@ function validateConfigUpdate(patch, current) {
           throw new Error(`End date cannot be earlier than start date for "${name}"`);
         }
       }
+      const ruleDomains = sanitizeDomainList(r.blockedDomains);
       rules.push({
         id: String(r.id || crypto.randomBytes(6).toString('hex')).slice(0, 40),
         name,
@@ -406,6 +422,7 @@ function validateConfigUpdate(patch, current) {
         startDate,
         endDate,
         repeatMonthly,
+        blockedDomains: ruleDomains,
         enabled: Boolean(r.enabled)
       });
     }
@@ -440,5 +457,6 @@ module.exports = {
   loadSecretKey,
   loadConfig,
   saveConfig,
+  sanitizeDomainList,
   validateConfigUpdate
 };

@@ -6,7 +6,8 @@ import java.util.Locale
 enum class YoutubeDecision {
     ALLOW,
     BLOCK_SHORTS,
-    BLOCK_VIDEO
+    BLOCK_VIDEO,
+    CHECK_EDUCATIONAL
 }
 
 object DomainAndYoutubeMatcher {
@@ -126,13 +127,21 @@ object DomainAndYoutubeMatcher {
             }
         }
 
-        if (!config.strictWhitelist || config.whitelistedChannels.isEmpty()) {
+        if (!config.strictWhitelist || (config.whitelistedChannels.isEmpty() && !config.allowEducationalVideos)) {
             return YoutubeDecision.ALLOW
         }
 
         for (allowed in config.whitelistedChannels) {
             if (contentTexts.any { matchesChannelToken(it, allowed) }) {
                 return YoutubeDecision.ALLOW
+            }
+        }
+
+        if (config.allowEducationalVideos) {
+            return when (YoutubeEducationFilter.classifyWatchTexts(contentTexts)) {
+                WatchEducationVerdict.EDUCATIONAL -> YoutubeDecision.ALLOW
+                WatchEducationVerdict.DISTRACTION -> YoutubeDecision.BLOCK_VIDEO
+                WatchEducationVerdict.AMBIGUOUS -> YoutubeDecision.CHECK_EDUCATIONAL
             }
         }
 

@@ -377,17 +377,54 @@ class ConfigRepository private constructor(context: Context) {
 
     // --- UNLOCK-FREE ADDITIVE ACTIONS (never require partner OTP!) ---
 
-    fun startRegularLockout(untilMs: Long, nowMs: Long = System.currentTimeMillis()) {
+    fun startRegularLockout(
+        untilMs: Long,
+        customTargets: Boolean = false,
+        domains: List<String> = emptyList(),
+        packages: List<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         require(untilMs > nowMs + 30_000L) { "Lockout end time must be in the future." }
+        val cleanDomains = domains.mapNotNull { DomainAndYoutubeMatcher.normalizeDomain(it) }.distinct()
+        val cleanPackages = packages.map { it.trim() }.filter { it.contains('.') && it.length >= 4 }.distinct()
+        if (customTargets) {
+            require(cleanDomains.isNotEmpty() || cleanPackages.isNotEmpty()) {
+                "Select at least one app or website, or choose All Blocked Apps & Sites."
+            }
+        }
         val cur = _config.value
-        save(cur.copy(quickLockUntilMs = maxOf(cur.quickLockUntilMs, untilMs)))
+        val wasActive = cur.quickLockUntilMs > nowMs
+        // Anti-loosening merge: never weaken an active All-Targets lockout or drop already-locked targets.
+        val nextCustom = if (wasActive) (cur.quickLockCustomTargets && customTargets) else customTargets
+        val nextDomains = if (!nextCustom) emptyList() else if (wasActive) (cur.quickLockDomains + cleanDomains).distinct() else cleanDomains
+        val nextPackages = if (!nextCustom) emptyList() else if (wasActive) (cur.quickLockPackages + cleanPackages).distinct() else cleanPackages
+        save(
+            cur.copy(
+                quickLockUntilMs = maxOf(cur.quickLockUntilMs, untilMs),
+                quickLockCustomTargets = nextCustom,
+                quickLockDomains = nextDomains,
+                quickLockPackages = nextPackages
+            )
+        )
     }
 
     fun triggerUsageLockout(rule: UsageLockoutRule, nowMs: Long = System.currentTimeMillis()) {
         val untilMs = nowMs + rule.lockoutMinutes * 60_000L
         val cur = _config.value
-        if (untilMs > cur.usageLockUntilMs) {
-            save(cur.copy(usageLockUntilMs = untilMs, usageLockLabel = "Usage Lockout: ${rule.name}"))
+        val wasActive = cur.usageLockUntilMs > nowMs
+        val nextCustom = if (wasActive) (cur.usageLockCustomTargets && rule.customTargets) else rule.customTargets
+        val nextDomains = if (!nextCustom) emptyList() else if (wasActive) (cur.usageLockDomains + rule.blockedDomains).distinct() else rule.blockedDomains
+        val nextPackages = if (!nextCustom) emptyList() else if (wasActive) (cur.usageLockPackages + rule.blockedPackages).distinct() else rule.blockedPackages
+        if (untilMs > cur.usageLockUntilMs || (wasActive && (nextCustom != cur.usageLockCustomTargets || nextDomains != cur.usageLockDomains || nextPackages != cur.usageLockPackages))) {
+            save(
+                cur.copy(
+                    usageLockUntilMs = maxOf(cur.usageLockUntilMs, untilMs),
+                    usageLockLabel = "Usage Lockout: ${rule.name}",
+                    usageLockCustomTargets = nextCustom,
+                    usageLockDomains = nextDomains,
+                    usageLockPackages = nextPackages
+                )
+            )
         }
     }
 
@@ -493,18 +530,25 @@ class ConfigRepository private constructor(context: Context) {
         save(cur.copy(youtube = cur.youtube.copy(blockedChannels = cur.youtube.blockedChannels.filterNot { it == channel })))
     }
 
-    fun updateYoutubeFlags(enabled: Boolean? = null, blockShorts: Boolean? = null, strictWhitelist: Boolean? = null) {
+    fun updateYoutubeFlags(
+        enabled: Boolean? = null,
+        blockShorts: Boolean? = null,
+        strictWhitelist: Boolean? = null,
+        allowEducationalVideos: Boolean? = null
+    ) {
         val cur = _config.value.youtube
         val loosening = (enabled == false && cur.enabled) ||
             (blockShorts == false && cur.blockShorts) ||
-            (strictWhitelist == false && cur.strictWhitelist)
+            (strictWhitelist == false && cur.strictWhitelist) ||
+            (allowEducationalVideos == true && !cur.allowEducationalVideos)
         if (loosening) requireUnlocked()
         save(
             _config.value.copy(
                 youtube = cur.copy(
                     enabled = enabled ?: cur.enabled,
                     blockShorts = blockShorts ?: cur.blockShorts,
-                    strictWhitelist = strictWhitelist ?: cur.strictWhitelist
+                    strictWhitelist = strictWhitelist ?: cur.strictWhitelist,
+                    allowEducationalVideos = allowEducationalVideos ?: cur.allowEducationalVideos
                 )
             )
         )
@@ -513,6 +557,18 @@ class ConfigRepository private constructor(context: Context) {
     fun cancelActiveLockouts() {
         requireUnlocked()
         val cur = _config.value
-        save(cur.copy(quickLockUntilMs = 0L, usageLockUntilMs = 0L, usageLockLabel = ""))
+        save(
+            cur.copy(
+                quickLockUntilMs = 0L,
+                quickLockCustomTargets = false,
+                quickLockDomains = emptyList(),
+                quickLockPackages = emptyList(),
+                usageLockUntilMs = 0L,
+                usageLockLabel = "",
+                usageLockCustomTargets = false,
+                usageLockDomains = emptyList(),
+                usageLockPackages = emptyList()
+            )
+        )
     }
 }

@@ -599,8 +599,11 @@ class Enforcer {
     }
     this.missingHeartbeatBrowsers = missing;
 
+    const activeDomains = Array.isArray(scheduleState.effectiveBlockedDomains)
+      ? scheduleState.effectiveBlockedDomains
+      : (config?.blockedDomains || []);
     const effectiveDomains = scheduleState.active
-      ? [...(config?.blockedDomains || []), ...(missing.length > 0 ? YOUTUBE_DOMAINS : [])]
+      ? [...activeDomains, ...(missing.length > 0 ? YOUTUBE_DOMAINS : [])]
       : [];
 
     if (!this.dryRun) {

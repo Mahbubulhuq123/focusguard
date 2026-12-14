@@ -118,3 +118,35 @@ test('UsageTracker enforces activeMode (weekly days, date_range, and repeatMonth
   assert.ok(trig);
   assert.equal(trig.rule.id, 'm1');
 });
+
+test('UsageTracker tracks per-rule website usage separately when rule specifies blockedDomains', () => {
+  let now = new Date(2026, 11, 13, 12, 0, 0).getTime();
+  const tracker = new UsageTracker({ nowFn: () => now });
+  const tracked = ['facebook.com', 'reddit.com'];
+  const redditOnlyRule = {
+    id: 'reddit-cap',
+    name: 'Reddit 1m Cap',
+    scope: 'distracting_sites',
+    limitMinutes: 1,
+    windowMinutes: 60,
+    lockoutMinutes: 30,
+    blockedDomains: ['reddit.com'],
+    enabled: true
+  };
+
+  // Spend 60s on facebook.com -> must NOT trigger reddit-only rule
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: true, distractingActive: true, activeDomain: 'www.facebook.com', trackedDomains: tracked });
+  now += 30_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: true, distractingActive: true, activeDomain: 'www.facebook.com', trackedDomains: tracked });
+  assert.equal(tracker.evaluateRules([redditOnlyRule], false), null);
+  assert.equal(tracker.getSnapshot([redditOnlyRule]).ruleProgress['reddit-cap'].usedSec, 0);
+
+  // Spend 60s on old.reddit.com -> triggers reddit-only rule!
+  now += 60_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: true, distractingActive: true, activeDomain: 'old.reddit.com', trackedDomains: tracked });
+  now += 30_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: true, distractingActive: true, activeDomain: 'old.reddit.com', trackedDomains: tracked });
+  const trig = tracker.evaluateRules([redditOnlyRule], false);
+  assert.ok(trig);
+  assert.equal(trig.rule.id, 'reddit-cap');
+});

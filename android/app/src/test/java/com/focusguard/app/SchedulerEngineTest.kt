@@ -107,4 +107,65 @@ class SchedulerEngineTest {
         assertTrue(SchedulerEngine.isUsageRuleActiveNow(monthlyUsage, ms(2027, 1, 15, 9, 0), utc))
         assertFalse(SchedulerEngine.isUsageRuleActiveNow(monthlyUsage, ms(2027, 1, 22, 9, 0), utc))
     }
+
+    @Test
+    fun perRuleCustomAppsAndWebsitesComputeTargetedSetsAndOverlappingUnions() {
+        val appsOnly = ScheduleRule(
+            name = "Instagram Only",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1),
+            startMinute = 9 * 60,
+            endMinute = 12 * 60,
+            customTargets = true,
+            blockedDomains = emptyList(),
+            blockedPackages = listOf("com.instagram.android")
+        )
+        val sitesOnly = ScheduleRule(
+            name = "Reddit Only",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1),
+            startMinute = 11 * 60,
+            endMinute = 14 * 60,
+            customTargets = true,
+            blockedDomains = listOf("reddit.com"),
+            blockedPackages = emptyList()
+        )
+        val allRule = ScheduleRule(
+            name = "Full Focus",
+            type = ScheduleType.WEEKLY,
+            days = setOf(1),
+            startMinute = 13 * 60,
+            endMinute = 15 * 60,
+            customTargets = false
+        )
+        val cfg = FocusConfig(
+            blockedDomains = listOf("facebook.com", "reddit.com"),
+            blockedPackages = listOf("com.instagram.android", "com.facebook.katana"),
+            schedules = listOf(appsOnly, sitesOnly, allRule)
+        )
+
+        // Monday 10:00 -> apps-only schedule: blocks ONLY Instagram, 0 websites
+        val stApps = SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 10, 0), utc)
+        assertTrue(stApps.active)
+        assertEquals(listOf("com.instagram.android"), stApps.effectiveBlockedPackages)
+        assertTrue(stApps.effectiveBlockedDomains.isEmpty())
+
+        // Monday 11:30 -> apps-only + sites-only overlap -> union of both
+        val stUnion = SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 11, 30), utc)
+        assertTrue(stUnion.active)
+        assertEquals(listOf("com.instagram.android"), stUnion.effectiveBlockedPackages)
+        assertEquals(listOf("reddit.com"), stUnion.effectiveBlockedDomains)
+
+        // Monday 12:30 -> sites-only schedule: blocks ONLY reddit.com, 0 apps
+        val stSites = SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 12, 30), utc)
+        assertTrue(stSites.active)
+        assertTrue(stSites.effectiveBlockedPackages.isEmpty())
+        assertEquals(listOf("reddit.com"), stSites.effectiveBlockedDomains)
+
+        // Monday 13:30 -> sites-only + Full Focus overlap -> includes ALL global apps & sites
+        val stAll = SchedulerEngine.evaluateActiveState(cfg, ms(2026, 12, 14, 13, 30), utc)
+        assertTrue(stAll.active)
+        assertEquals(setOf("com.instagram.android", "com.facebook.katana"), stAll.effectiveBlockedPackages.toSet())
+        assertEquals(setOf("facebook.com", "reddit.com"), stAll.effectiveBlockedDomains.toSet())
+    }
 }

@@ -173,3 +173,63 @@ test('repeatMonthly date_range activates on matching monthdays across different 
   // Jan 20 at 11:00 AM -> inactive
   assert.equal(evaluateScheduleState(cfg, new Date(2027, 0, 20, 11, 0, 0).getTime()).active, false);
 });
+
+test('per-schedule and per-lockout blockedDomains compute targeted sets and overlapping unions', () => {
+  const baseCfg = {
+    blockedDomains: ['facebook.com', 'instagram.com', 'reddit.com', 'tiktok.com'],
+    quickFocusUntil: 0,
+    quickFocusDomains: [],
+    usageLockoutUntil: 0,
+    usageLockoutDomains: [],
+    schedules: [
+      {
+        id: 'fb-only',
+        name: 'Facebook Only Morning',
+        type: 'weekly',
+        days: [1],
+        start: '09:00',
+        end: '12:00',
+        blockedDomains: ['facebook.com'],
+        enabled: true
+      },
+      {
+        id: 'reddit-only',
+        name: 'Reddit Overlap',
+        type: 'weekly',
+        days: [1],
+        start: '11:00',
+        end: '14:00',
+        blockedDomains: ['reddit.com'],
+        enabled: true
+      },
+      {
+        id: 'all-evening',
+        name: 'All Sites Evening',
+        type: 'weekly',
+        days: [1],
+        start: '13:00',
+        end: '16:00',
+        blockedDomains: [],
+        enabled: true
+      }
+    ]
+  };
+
+  // Monday 10:00 -> only Facebook Only Morning active
+  const s1 = evaluateScheduleState(baseCfg, new Date(2026, 11, 7, 10, 0, 0).getTime());
+  assert.equal(s1.active, true);
+  assert.equal(s1.allDomainsActive, false);
+  assert.deepEqual(s1.effectiveBlockedDomains, ['facebook.com']);
+
+  // Monday 11:30 -> Facebook Only + Reddit Overlap -> union of both targeted sites
+  const s2 = evaluateScheduleState(baseCfg, new Date(2026, 11, 7, 11, 30, 0).getTime());
+  assert.equal(s2.active, true);
+  assert.equal(s2.allDomainsActive, false);
+  assert.deepEqual(s2.effectiveBlockedDomains.sort(), ['facebook.com', 'reddit.com']);
+
+  // Monday 13:30 -> Reddit Overlap + All Sites Evening -> allDomainsActive true (all global sites)
+  const s3 = evaluateScheduleState(baseCfg, new Date(2026, 11, 7, 13, 30, 0).getTime());
+  assert.equal(s3.active, true);
+  assert.equal(s3.allDomainsActive, true);
+  assert.deepEqual(s3.effectiveBlockedDomains.sort(), ['facebook.com', 'instagram.com', 'reddit.com', 'tiktok.com']);
+});
