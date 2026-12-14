@@ -74,6 +74,7 @@ private const val YOUTUBE_SUBS_URL = "https://www.youtube.com/feed/channels"
 fun YoutubeScanDialog(
     initialChannels: List<ScannedChannel>? = null,
     initialSourceLabel: String = "",
+    onRegisterYoutubePackage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onAddSelected: (List<String>) -> Unit
 ) {
@@ -297,6 +298,7 @@ fun YoutubeScanDialog(
                                     onClick = {
                                         errorMsg = ""
                                         if (activeApp != null) {
+                                            onRegisterYoutubePackage(activeApp.packageName)
                                             YoutubeScanSession.start(targetPkg = activeApp.packageName)
                                             val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse(YOUTUBE_SUBS_URL)).apply {
                                                 setPackage(activeApp.packageName)
@@ -361,6 +363,7 @@ fun YoutubeScanDialog(
                                                 selected = selectedYtApp?.packageName == app.packageName,
                                                 onClick = {
                                                     selectedYtApp = app
+                                                    onRegisterYoutubePackage(app.packageName)
                                                     showCustomAppPicker = false
                                                 },
                                                 label = { Text(app.label, fontSize = 11.sp) }

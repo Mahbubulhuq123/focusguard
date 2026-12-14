@@ -166,7 +166,8 @@ data class YoutubeConfig(
     val strictWhitelist: Boolean = true,
     val allowEducationalVideos: Boolean = true,
     val whitelistedChannels: List<String> = emptyList(),
-    val blockedChannels: List<String> = emptyList()
+    val blockedChannels: List<String> = emptyList(),
+    val extraYoutubePackages: List<String> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("enabled", enabled)
@@ -175,6 +176,7 @@ data class YoutubeConfig(
         put("allowEducationalVideos", allowEducationalVideos)
         put("whitelistedChannels", JSONArray(whitelistedChannels))
         put("blockedChannels", JSONArray(blockedChannels))
+        put("extraYoutubePackages", JSONArray(extraYoutubePackages))
     }
 
     companion object {
@@ -186,7 +188,8 @@ data class YoutubeConfig(
                 strictWhitelist = obj.optBoolean("strictWhitelist", true),
                 allowEducationalVideos = obj.optBoolean("allowEducationalVideos", true),
                 whitelistedChannels = jsonStringList(obj.optJSONArray("whitelistedChannels")),
-                blockedChannels = jsonStringList(obj.optJSONArray("blockedChannels"))
+                blockedChannels = jsonStringList(obj.optJSONArray("blockedChannels")),
+                extraYoutubePackages = jsonStringList(obj.optJSONArray("extraYoutubePackages"))
             )
         }
     }

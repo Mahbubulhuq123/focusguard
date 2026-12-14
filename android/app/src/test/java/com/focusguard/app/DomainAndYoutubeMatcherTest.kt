@@ -176,5 +176,43 @@ class DomainAndYoutubeMatcherTest {
                 config = strictCfg
             )
         )
+
+        // Distraction videos with loose words ("school", "college", "class", "podcast", "how to", "unboxing") MUST block!
+        val distractingCases = listOf(
+            listOf("High School Funny Prank", "RandomChannel"),
+            listOf("College Romance Natok", "BD Drama"),
+            listOf("World Class Football Goals", "Sports Zone"),
+            listOf("Best Comedy Podcast Ep 5", "Talk Show"),
+            listOf("iPhone 17 Pro Unboxing", "Gadget Guy"),
+            listOf("How to Make Biryani", "Kitchen Channel")
+        )
+        for (texts in distractingCases) {
+            assertEquals(
+                "Expected BLOCK_VIDEO for $texts",
+                YoutubeDecision.BLOCK_VIDEO,
+                DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                    nodeTexts = texts,
+                    viewIds = listOf("app.revanced.android.youtube:id/watch_player", "app.revanced.android.youtube:id/floaty_bar"),
+                    config = cfg
+                )
+            )
+        }
+
+        // Genuine non-whitelisted coding & STEM lectures auto-allow immediately
+        for (eduTexts in listOf(
+            listOf("Docker & Kubernetes Crash Course", "DevOps Guy"),
+            listOf("Kotlin Coroutines Tutorial", "Android Coder"),
+            listOf("HSC পদার্থবিজ্ঞান অধ্যায় ৩", "Physics Teacher")
+        )) {
+            assertEquals(
+                "Expected ALLOW for $eduTexts",
+                YoutubeDecision.ALLOW,
+                DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                    nodeTexts = eduTexts,
+                    viewIds = listOf("app.revanced.android.youtube:id/watch_player", "app.revanced.android.youtube:id/floaty_bar"),
+                    config = cfg
+                )
+            )
+        }
     }
 }

@@ -140,6 +140,8 @@ class YoutubeEducationFilterTest {
         assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Education"))
         assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Science \\u0026 Technology"))
         assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Science & Technology"))
+        assertTrue(YoutubeEducationFilter.isAllowedYoutubeCategory("Science & Technology", "Building a Rust Compiler"))
+        assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Science & Technology", "iPhone 17 Pro Unboxing"))
         assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Gaming"))
         assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Entertainment"))
         assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Music"))

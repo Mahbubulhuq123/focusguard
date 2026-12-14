@@ -63,20 +63,87 @@ class FocusAccessibilityService : AccessibilityService() {
         private const val PAUSE_BEFORE_LEAVE_MS = 220L
         private const val VERIFY_CACHE_TTL_MS = 30 * 60_000L
         private const val VERIFY_FAIL_TTL_MS = 60_000L
+        private const val YT_PACKAGE_REFRESH_MS = 5 * 60_000L
+
+        private val SHORTS_VIEW_IDS = listOf(
+            "reel_recycler",
+            "reel_watch_fragment_root",
+            "reel_player_page_container",
+            "shorts_player"
+        )
+        private val PLAYER_SURFACE_VIEW_IDS = listOf(
+            "watch_player",
+            "player_view",
+            "player_fragment_container",
+            "player_overlays",
+            "youtube_controls_overlay",
+            "watch_while_time_bar_view"
+        )
+        private val WATCH_CONTAINER_VIEW_IDS = listOf(
+            "watch_list",
+            "watch_metadata_cards",
+            "watch_panel"
+        )
+        private val BROWSE_SKIP_VIEW_IDS = listOf(
+            "pane_fragment_container",
+            "pivot_bar",
+            "bottom_bar_container"
+        )
+        private val ACTION_BAR_MARKERS = setOf(
+            "share", "remix", "download", "save", "clip", "thanks"
+        )
     }
 
-    private fun isYoutubeClientPackage(pkg: String): Boolean =
-        AppCatalog.isYoutubeApp(pkg) || YoutubeScanSession.matchesPackage(pkg)
+    private data class PositionedText(val top: Int, val left: Int, val text: String)
+
+    private data class YoutubeWatchSnapshot(
+        val isShorts: Boolean,
+        val isActiveWatch: Boolean,
+        val isFullscreen: Boolean,
+        val texts: List<String>,
+        val viewIds: List<String>
+    )
+
+    @Volatile
+    private var cachedYoutubePackages: Set<String> = emptySet()
+    private var lastYoutubePackagesRefreshMs = 0L
+
+    private fun refreshDiscoveredYoutubePackagesIfNeeded(now: Long) {
+        if (now - lastYoutubePackagesRefreshMs < YT_PACKAGE_REFRESH_MS && cachedYoutubePackages.isNotEmpty()) return
+        lastYoutubePackagesRefreshMs = now
+        verifyExecutor.execute {
+            runCatching {
+                val pkgs = AppCatalog.loadEnabledYoutubeApps(this).map { it.packageName.lowercase() }.toSet()
+                if (pkgs.isNotEmpty()) cachedYoutubePackages = pkgs
+            }
+        }
+    }
+
+    private fun isYoutubeClientPackage(pkg: String, extraPackages: List<String> = emptyList()): Boolean {
+        val lower = pkg.trim().lowercase()
+        if (lower.isEmpty()) return false
+        if (AppCatalog.isYoutubeApp(lower) || YoutubeScanSession.matchesPackage(lower)) return true
+        if (lower in cachedYoutubePackages) return true
+        return extraPackages.any { it.equals(lower, ignoreCase = true) }
+    }
 
     private var lastCheckMs = 0L
     private var lastTamperAlertMs = 0L
     private var lastScanToastMs = 0L
     private var lastBlockTriggeredMs = 0L
+    private var lastApprovedWatchMs = 0L
+    @Volatile
+    private var pendingBlockCheckKey = ""
     private var activeAudioFocusRequest: AudioFocusRequest? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val verifyExecutor = Executors.newFixedThreadPool(2)
     private val videoVerifyCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val inFlightVideoChecks = ConcurrentHashMap.newKeySet<String>()
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        refreshDiscoveredYoutubePackagesIfNeeded(System.currentTimeMillis())
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -84,16 +151,17 @@ class FocusAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val now = System.currentTimeMillis()
-        val isYtApp = isYoutubeClientPackage(pkg)
+        val repo = ConfigRepository.getInstance(this)
+        val config = repo.config.value
+        refreshDiscoveredYoutubePackagesIfNeeded(now)
+
+        val isYtApp = isYoutubeClientPackage(pkg, config.youtube.extraYoutubePackages)
         val scanningYt = isYtApp && YoutubeScanSession.isActive(now)
         val throttle = if (scanningYt) 200L else THROTTLE_MS
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - lastCheckMs < throttle) {
             return
         }
         lastCheckMs = now
-
-        val repo = ConfigRepository.getInstance(this)
-        val config = repo.config.value
 
         // 1. Uninstall & Settings Tamper Shield when uninstall protection is enabled & locked
         if (config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked && !repo.isUnlockedNow(now) && pkg in SETTINGS_PACKAGES) {
@@ -181,11 +249,45 @@ class FocusAccessibilityService : AccessibilityService() {
         // 2c. YouTube Educational-Only Mode (Official & Patched/Modded YouTube: Shorts & Non-Whitelisted Channels)
         if (isYtApp && config.youtube.enabled) {
             val root = rootInActiveWindow ?: return
-            val texts = mutableListOf<String>()
-            val viewIds = mutableListOf<String>()
-            collectYoutubeWatchTextsAndIds(root, texts, viewIds, maxNodes = 450)
-            when (DomainAndYoutubeMatcher.evaluateYoutubeScreen(texts, viewIds, config.youtube)) {
+            val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(1000)
+            val snap = inspectYoutubeWatchScreen(root, screenHeight)
+            if (snap.isShorts && config.youtube.blockShorts) {
+                lastApprovedWatchMs = 0L
+                pendingBlockCheckKey = ""
+                stopPlaybackAndBlock(
+                    root = root,
+                    target = "YouTube Shorts",
+                    reason = "YouTube Educational-Only Mode",
+                    endsAtMs = status.endsAtMs
+                )
+                return
+            }
+            if (!snap.isActiveWatch) {
+                pendingBlockCheckKey = ""
+                return
+            }
+            if (snap.isFullscreen) {
+                val pendKey = pendingBlockCheckKey
+                if (pendKey.isNotEmpty()) {
+                    val cached = videoVerifyCache[pendKey]
+                    if (cached != null && cached.second > now && !cached.first) {
+                        lastApprovedWatchMs = 0L
+                        pendingBlockCheckKey = ""
+                        stopPlaybackAndBlock(
+                            root = root,
+                            target = "Non-Educational YouTube Video",
+                            reason = "YouTube Educational-Only Mode",
+                            endsAtMs = status.endsAtMs
+                        )
+                    }
+                }
+                return
+            }
+
+            when (DomainAndYoutubeMatcher.evaluateYoutubeScreen(snap.texts, snap.viewIds, config.youtube)) {
                 YoutubeDecision.BLOCK_SHORTS -> {
+                    lastApprovedWatchMs = 0L
+                    pendingBlockCheckKey = ""
                     stopPlaybackAndBlock(
                         root = root,
                         target = "YouTube Shorts",
@@ -194,6 +296,8 @@ class FocusAccessibilityService : AccessibilityService() {
                     )
                 }
                 YoutubeDecision.BLOCK_VIDEO -> {
+                    lastApprovedWatchMs = 0L
+                    pendingBlockCheckKey = ""
                     stopPlaybackAndBlock(
                         root = root,
                         target = "Non-Whitelisted YouTube Channel",
@@ -202,9 +306,12 @@ class FocusAccessibilityService : AccessibilityService() {
                     )
                 }
                 YoutubeDecision.CHECK_EDUCATIONAL -> {
-                    handleAmbiguousYoutubeVideo(root, texts, status.endsAtMs)
+                    handleAmbiguousYoutubeVideo(root, snap.texts, status.endsAtMs)
                 }
-                YoutubeDecision.ALLOW -> Unit
+                YoutubeDecision.ALLOW -> {
+                    lastApprovedWatchMs = now
+                    pendingBlockCheckKey = ""
+                }
             }
         }
     }
@@ -230,16 +337,22 @@ class FocusAccessibilityService : AccessibilityService() {
         val cached = videoVerifyCache[key]
         if (cached != null && cached.second > now) {
             if (!cached.first) {
+                lastApprovedWatchMs = 0L
+                pendingBlockCheckKey = ""
                 stopPlaybackAndBlock(
                     root = root,
                     target = "Non-Educational YouTube Video",
                     reason = "YouTube Educational-Only Mode",
                     endsAtMs = endsAtMs
                 )
+            } else {
+                lastApprovedWatchMs = now
+                pendingBlockCheckKey = ""
             }
             return
         }
 
+        pendingBlockCheckKey = key
         if (!inFlightVideoChecks.add(key)) return
         if (videoVerifyCache.size > 120) {
             videoVerifyCache.clear()
@@ -250,20 +363,32 @@ class FocusAccessibilityService : AccessibilityService() {
                 val allowed = onlineAllowed == true
                 val ttl = if (onlineAllowed != null) VERIFY_CACHE_TTL_MS else VERIFY_FAIL_TTL_MS
                 videoVerifyCache[key] = allowed to (System.currentTimeMillis() + ttl)
-                if (!allowed) {
+                if (allowed) {
+                    if (pendingBlockCheckKey == key) {
+                        lastApprovedWatchMs = System.currentTimeMillis()
+                        pendingBlockCheckKey = ""
+                    }
+                } else {
                     mainHandler.post {
                         val curRoot = rootInActiveWindow ?: return@post
                         val curPkg = curRoot.packageName?.toString() ?: return@post
-                        if (!isYoutubeClientPackage(curPkg)) return@post
                         val repo = ConfigRepository.getInstance(this)
                         val curCfg = repo.config.value
+                        if (!isYoutubeClientPackage(curPkg, curCfg.youtube.extraYoutubePackages)) return@post
                         val curStatus = SchedulerEngine.evaluateActiveState(curCfg)
                         if (!curStatus.active || !curCfg.youtube.enabled) return@post
-                        val curTexts = mutableListOf<String>()
-                        val curIds = mutableListOf<String>()
-                        collectYoutubeWatchTextsAndIds(curRoot, curTexts, curIds, maxNodes = 450)
-                        val curDecision = DomainAndYoutubeMatcher.evaluateYoutubeScreen(curTexts, curIds, curCfg.youtube)
-                        if (curDecision == YoutubeDecision.BLOCK_VIDEO || curDecision == YoutubeDecision.CHECK_EDUCATIONAL) {
+                        val curScreenH = resources.displayMetrics.heightPixels.coerceAtLeast(1000)
+                        val curSnap = inspectYoutubeWatchScreen(curRoot, curScreenH)
+                        if (!curSnap.isActiveWatch) return@post
+                        val stillUnapproved = if (curSnap.isFullscreen) {
+                            pendingBlockCheckKey == key
+                        } else {
+                            val curDecision = DomainAndYoutubeMatcher.evaluateYoutubeScreen(curSnap.texts, curSnap.viewIds, curCfg.youtube)
+                            curDecision == YoutubeDecision.BLOCK_VIDEO || curDecision == YoutubeDecision.CHECK_EDUCATIONAL
+                        }
+                        if (stillUnapproved) {
+                            lastApprovedWatchMs = 0L
+                            pendingBlockCheckKey = ""
                             stopPlaybackAndBlock(
                                 root = curRoot,
                                 target = "Non-Educational YouTube Video",
@@ -404,11 +529,12 @@ class FocusAccessibilityService : AccessibilityService() {
             val screenHeight = resources.displayMetrics.heightPixels
             if (screenHeight <= 0) return
             val allWindows = windows ?: return
+            val extraPkgs = ConfigRepository.getInstance(this).config.value.youtube.extraYoutubePackages
             for (win in allWindows) {
                 if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val winRoot = win.root ?: continue
                 val winPkg = winRoot.packageName?.toString() ?: continue
-                if (!isYoutubeClientPackage(winPkg)) continue
+                if (!isYoutubeClientPackage(winPkg, extraPkgs)) continue
                 val bounds = Rect()
                 win.getBoundsInScreen(bounds)
                 if (bounds.height() <= 0 || bounds.height() >= (screenHeight * 0.65f)) continue
@@ -479,73 +605,140 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectYoutubeWatchTextsAndIds(
-        node: AccessibilityNodeInfo?,
-        texts: MutableList<String>,
-        viewIds: MutableList<String>,
-        maxNodes: Int
-    ) {
-        if (node == null) return
-        // Pre-order DFS walks YouTube top-to-bottom (Player -> Title -> Channel Row -> Action Bar -> Comments -> Up Next)
-        // so stopping text collection at "Comments" / "Up next" / "Related" never misses the channel row above it
-        // and prevents recommended channels below a distracting video from falsely whitelisting it.
+    private fun inspectYoutubeWatchScreen(
+        root: AccessibilityNodeInfo,
+        screenHeight: Int
+    ): YoutubeWatchSnapshot {
         val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.addLast(node)
+        stack.addLast(root)
         var visited = 0
-        var seenWatchContent = false
-        var nonControlCount = 0
-        var stopCollectingTexts = false
-        while (stack.isNotEmpty() && visited < maxNodes) {
+        var isShorts = false
+        var maxPlayerHeight = 0
+        var portraitPlayerBottom = 0
+        var hasVisibleWatchList = false
+        var watchListTop = Int.MAX_VALUE
+        val activeWatchIds = mutableListOf<String>()
+        val visibleTexts = mutableListOf<PositionedText>()
+        val rect = Rect()
+
+        while (stack.isNotEmpty() && visited < 600) {
             val cur = stack.removeLast()
             visited++
-            cur.viewIdResourceName?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
+            // Skip invisible/background subtrees (hidden Home/Subscriptions fragments & GONE miniplayer bars)
+            if (cur !== root && !cur.isVisibleToUser) continue
 
-            if (!stopCollectingTexts) {
-                val txt = cur.text?.toString()?.trim() ?: ""
-                val desc = cur.contentDescription?.toString()?.trim() ?: ""
-                val lowerTxt = txt.lowercase()
-                val lowerDesc = desc.lowercase()
+            val viewId = cur.viewIdResourceName?.lowercase() ?: ""
+            if (viewId.isNotEmpty() && BROWSE_SKIP_VIEW_IDS.any { viewId.contains(it) }) {
+                continue
+            }
 
-                val isFeedBoundary = seenWatchContent && (
-                    lowerTxt == "comments" ||
-                        lowerTxt.startsWith("comments ") ||
-                        lowerTxt == "up next" ||
-                        lowerTxt == "related" ||
-                        lowerTxt.startsWith("related ") ||
-                        lowerDesc == "comments" ||
-                        lowerDesc == "up next"
-                    )
-                if (isFeedBoundary) {
-                    stopCollectingTexts = true
-                } else {
-                    if (txt.isNotEmpty()) {
-                        texts.add(txt)
-                        if (!DomainAndYoutubeMatcher.isPlayerControlOnlyText(txt)) {
-                            nonControlCount++
-                        }
-                        if (lowerTxt.contains("subscribe") || lowerTxt.contains("views") || nonControlCount >= 2) {
-                            seenWatchContent = true
-                        }
+            cur.getBoundsInScreen(rect)
+            val h = rect.height()
+            val w = rect.width()
+
+            if (viewId.isNotEmpty()) {
+                if (SHORTS_VIEW_IDS.any { viewId.contains(it) } && h >= (screenHeight * 0.35f)) {
+                    isShorts = true
+                }
+                if (PLAYER_SURFACE_VIEW_IDS.any { viewId.contains(it) } && h > 0) {
+                    if (h > maxPlayerHeight) maxPlayerHeight = h
+                    if (h >= (screenHeight * 0.16f) && h < (screenHeight * 0.72f) && rect.top < (screenHeight * 0.45f)) {
+                        if (rect.bottom > portraitPlayerBottom) portraitPlayerBottom = rect.bottom
+                        activeWatchIds.add(viewId)
+                    } else if (h >= (screenHeight * 0.72f)) {
+                        activeWatchIds.add(viewId)
                     }
-                    if (desc.isNotEmpty()) {
-                        texts.add(desc)
-                        if (!DomainAndYoutubeMatcher.isPlayerControlOnlyText(desc)) {
-                            nonControlCount++
-                        }
-                        if (lowerDesc.contains("subscribe") || lowerDesc.contains("views") || nonControlCount >= 2) {
-                            seenWatchContent = true
-                        }
-                    }
+                }
+                if (WATCH_CONTAINER_VIEW_IDS.any { viewId.contains(it) } && h >= (screenHeight * 0.20f)) {
+                    hasVisibleWatchList = true
+                    if (rect.top < watchListTop) watchListTop = rect.top
+                    activeWatchIds.add(viewId)
                 }
             }
 
-            if (stopCollectingTexts && viewIds.isNotEmpty()) {
-                break
+            if (h > 0 && w > 0) {
+                val txt = cur.text?.toString()?.trim() ?: ""
+                val desc = cur.contentDescription?.toString()?.trim() ?: ""
+                if (txt.isNotEmpty()) {
+                    visibleTexts.add(PositionedText(rect.top, rect.left, txt))
+                }
+                if (desc.isNotEmpty() && !desc.equals(txt, ignoreCase = true)) {
+                    visibleTexts.add(PositionedText(rect.top, rect.left, desc))
+                }
             }
+
             for (i in cur.childCount - 1 downTo 0) {
                 cur.getChild(i)?.let { stack.addLast(it) }
             }
         }
+
+        val isFullscreen = maxPlayerHeight >= (screenHeight * 0.72f)
+        val isMiniplayerOnly = maxPlayerHeight in 1 until (screenHeight * 0.16f).toInt()
+        val isPortraitWatch = !isMiniplayerOnly && (portraitPlayerBottom > 0 || hasVisibleWatchList)
+        val isActiveWatch = isFullscreen || isPortraitWatch
+
+        if (!isActiveWatch || isFullscreen) {
+            return YoutubeWatchSnapshot(
+                isShorts = isShorts,
+                isActiveWatch = isActiveWatch,
+                isFullscreen = isFullscreen,
+                texts = emptyList(),
+                viewIds = activeWatchIds
+            )
+        }
+
+        // Scope metadata strictly to visible nodes directly below the video player (Title + Channel + Action Bar)
+        val bandTop = when {
+            portraitPlayerBottom > 0 -> portraitPlayerBottom - 24
+            watchListTop < Int.MAX_VALUE -> watchListTop - 10
+            else -> 0
+        }
+        val bandBottom = bandTop + (screenHeight * 0.36f).toInt()
+        val sortedMeta = visibleTexts
+            .filter { it.top in bandTop..bandBottom }
+            .sortedWith(compareBy<PositionedText>({ it.top }, { it.left }))
+
+        val metadataTexts = mutableListOf<String>()
+        var meaningfulCount = 0
+        var actionBarRemaining = -1
+
+        for (item in sortedMeta) {
+            val lower = item.text.lowercase()
+            val isBoundary = meaningfulCount >= 1 && (
+                lower == "comments" ||
+                    lower.startsWith("comments ") ||
+                    lower.startsWith("add a comment") ||
+                    lower == "up next" ||
+                    lower == "related" ||
+                    lower.startsWith("related ") ||
+                    lower == "suggested" ||
+                    lower == "live chat" ||
+                    lower == "for you" ||
+                    lower == "recently uploaded" ||
+                    lower == "watched" ||
+                    lower.startsWith("from ")
+                )
+            if (isBoundary) break
+
+            metadataTexts.add(item.text)
+            if (!DomainAndYoutubeMatcher.isPlayerControlOnlyText(item.text)) {
+                meaningfulCount++
+            }
+            if (actionBarRemaining < 0 && meaningfulCount >= 2 && lower in ACTION_BAR_MARKERS) {
+                actionBarRemaining = 4
+            } else if (actionBarRemaining >= 0) {
+                actionBarRemaining--
+                if (actionBarRemaining <= 0) break
+            }
+        }
+
+        return YoutubeWatchSnapshot(
+            isShorts = isShorts,
+            isActiveWatch = true,
+            isFullscreen = false,
+            texts = metadataTexts,
+            viewIds = activeWatchIds
+        )
     }
 
     private fun collectYoutubeScanSnapshots(

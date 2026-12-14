@@ -162,7 +162,19 @@ object YoutubeEducationFilter {
         "highlights", "wwe", "anime", "cartoon", "asmr", "mukbang", "food review", "troll"
     )
 
-    private val CODING_AND_STUDY_WATCH_KEYWORDS = listOf(
+    private val WATCH_DISTRACTION_KEYWORDS = DISTRACTION_KEYWORDS + listOf(
+        "teaser", "official video", "official audio", "lyrical", "song", "gaan", "gaana", "reels",
+        "ipl", "bpl", "fifa", "goals", "ufc", "boxing", "street food", "recipe", "cooking",
+        "unboxing", "minecraft", "gta", "bgmi", "fortnite", "roblox", "episode", "season",
+        "podcast", "challenge", "24 hours", "100 days", "try not to laugh", "stand up", "standup",
+        "skit", "parody", "whatsapp status", "love story", "romantic", "breakup", "horror", "ghost",
+        "motovlog", "travel vlog", "shopping", "haul", "makeup", "fashion", "pranking", "roasting",
+        "biryani", "phone review", "gadget review", "movie review", "car review"
+    )
+
+    // Strict, unambiguous watch keywords ONLY (excludes loose words like "class", "school", "college",
+    // "history", "english", "podcast", "how to ", "tech", "skill", "career", "doctor", "explained", "learn", "study").
+    private val STRICT_WATCH_EDU_KEYWORDS = listOf(
         "python", "javascript", "typescript", "kotlin", "java", "c++", "c#", "rust", "golang",
         "sql", "html", "css", "react", "nextjs", "next.js", "nodejs", "node.js", "flutter",
         "android studio", "jetpack compose", "docker", "kubernetes", "linux", "git", "github",
@@ -170,23 +182,31 @@ object YoutubeEducationFilter {
         "data structures", "algorithm", "algorithms", "system design", "backend", "frontend",
         "full stack", "fullstack", "web development", "app development", "machine learning",
         "deep learning", "artificial intelligence", "neural network", "llm", "rest api",
-        "database", "mongodb", "postgres", "firebase", "aws", "cloud computing",
-        "cybersecurity", "ethical hacking", "networking", "operating system", "compiler",
-        "microservices", "devops", "coding", "programming", "programmer", "developer",
-        "software engineering", "code with", "crash course", "full course", "bootcamp",
-        "tutorial", "walkthrough", "roadmap", "interview prep", "coding interview",
-        "spring boot", "django", "fastapi", "express", "tailwind", "bash", "powershell",
-        "regex", "oop", "object oriented", "recursion", "dynamic programming",
-        "binary search", "graph theory", "chapter", "syllabus", "neet", "jee", "upsc", "bcs",
-        "geometry", "trigonometry", "statistics", "probability", "thermodynamics",
-        "organic chemistry", "mechanics", "electromagnetism", "accounting", "physiology",
-        "pathology", "pharmacology", "circuits", "electronics", "how to ", "study with me",
-        "revision", "one shot", "oneshot", "mcq", "past paper", "worksheet", "seerah",
-        "aqeedah", "khutbah", "bayan", "waz",
-        "ক্লাস", "অধ্যায়", "লেকচার", "টিউটোরিয়াল", "প্রোগ্রামিং", "কোডিং",
-        "পদার্থবিজ্ঞান", "রসায়ন", "গণিত", "জীববিজ্ঞান", "ইংরেজি", "ব্যাকরণ",
-        "সাজেশন", "ভর্তি", "পরীক্ষা", "তাফসির", "হাদিস", "কুরআন", "বয়ান"
+        "mongodb", "postgresql", "postgres", "firebase", "aws", "cloud computing",
+        "cybersecurity", "ethical hacking", "operating system", "compiler",
+        "microservices", "devops", "coding", "programming", "software engineering",
+        "crash course", "crashcourse", "full course", "bootcamp", "tutorial", "tutorials",
+        "coding interview", "system design interview", "spring boot", "django", "fastapi",
+        "tailwind", "powershell", "regex", "object oriented", "recursion", "dynamic programming",
+        "binary search", "graph theory", "coroutines",
+        "lecture", "lectures", "physics", "chemistry", "biology", "mathematics", "maths",
+        "calculus", "algebra", "geometry", "trigonometry", "statistics", "probability",
+        "thermodynamics", "organic chemistry", "electromagnetism", "anatomy", "physiology",
+        "pathology", "pharmacology", "syllabus", "past paper", "one shot", "oneshot", "mcq",
+        "ielts", "hsc", "ssc", "buet", "admission", "neet", "jee", "upsc", "bcs", "gre", "sat", "gate",
+        "khan academy", "3blue1brown", "10 minute school", "10ms", "udvash", "shikho", "apars",
+        "physics wallah", "apna college", "freecodecamp", "neso academy", "nptel",
+        "mit opencourseware", "ted-ed", "veritasium", "kurzgesagt",
+        "quran", "tafsir", "tafseer", "hadith", "hadeeth", "fiqh", "seerah", "aqeedah", "khutbah",
+        "islamic lecture", "zakir naik", "nouman ali", "ahmadullah", "mizanur rahman", "abu taw haa",
+        "লেকচার", "টিউটোরিয়াল", "প্রোগ্রামিং", "কোডিং", "পদার্থবিজ্ঞান", "রসায়ন", "গণিত",
+        "জীববিজ্ঞান", "ব্যাকরণ", "সাজেশন", "ভর্তি পরীক্ষা", "তাফসির", "হাদিস", "কুরআন"
     )
+
+    private val ASCII_WORD_RE = Regex("^[a-z0-9 ]+$")
+    private val VIDEO_RENDERER_ID_RE = Regex("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
+    private val WATCH_TITLE_JSON_RE = Regex("\"title\"\\s*:\\s*\"([^\"]{2,160})\"")
+    private val WATCH_AUTHOR_JSON_RE = Regex("\"author\"\\s*:\\s*\"([^\"]{2,80})\"")
 
     private val WATCH_ACTION_STOPWORDS = setOf(
         "subscribe", "subscribed", "unsubscribe", "like", "dislike", "share", "remix",
@@ -474,12 +494,22 @@ object YoutubeEducationFilter {
         return out
     }
 
-    fun isAllowedYoutubeCategory(category: String): Boolean {
+    fun isAllowedYoutubeCategory(category: String, pageText: String = ""): Boolean {
         val clean = category.trim()
             .replace("\\u0026", "&")
             .replace("&amp;", "&")
             .lowercase(Locale.US)
-        return clean == "education" || clean == "science & technology"
+        if (clean == "education") return true
+        if (clean == "science & technology") {
+            val meta = pageText.trim().lowercase(Locale.US)
+            if (meta.isEmpty()) return true
+            if (WATCH_DISTRACTION_KEYWORDS.any { containsStrictWord(meta, it) }) return false
+            return STRICT_WATCH_EDU_KEYWORDS.any { containsStrictWord(meta, it) } ||
+                containsStrictWord(meta, "science") ||
+                containsStrictWord(meta, "engineering") ||
+                containsStrictWord(meta, "computer")
+        }
+        return false
     }
 
     fun classifyWatchTexts(contentTexts: List<String>): WatchEducationVerdict {
@@ -487,12 +517,13 @@ object YoutubeEducationFilter {
         if (meaningful.isEmpty()) return WatchEducationVerdict.AMBIGUOUS
         val haystack = meaningful.joinToString(" ").lowercase(Locale.US)
 
-        val strongEdu = STRONG_EDU_KEYWORDS.any { containsKeyword(haystack, it) } ||
-            CODING_AND_STUDY_WATCH_KEYWORDS.any { containsKeyword(haystack, it) }
-        val distraction = DISTRACTION_KEYWORDS.any { containsKeyword(haystack, it) }
-        if (distraction && !strongEdu) return WatchEducationVerdict.DISTRACTION
-        if (strongEdu) return WatchEducationVerdict.EDUCATIONAL
-        if (GENERAL_EDU_KEYWORDS.any { containsKeyword(haystack, it) }) return WatchEducationVerdict.EDUCATIONAL
+        // Distraction keywords ALWAYS block first — never overridden by loose words like "school" or "class".
+        if (WATCH_DISTRACTION_KEYWORDS.any { containsStrictWord(haystack, it) }) {
+            return WatchEducationVerdict.DISTRACTION
+        }
+        if (STRICT_WATCH_EDU_KEYWORDS.any { containsStrictWord(haystack, it) }) {
+            return WatchEducationVerdict.EDUCATIONAL
+        }
         return WatchEducationVerdict.AMBIGUOUS
     }
 
@@ -519,18 +550,22 @@ object YoutubeEducationFilter {
             val encoded = URLEncoder.encode(clean, "UTF-8")
             val searchHtml = fetchYoutubeSnippet(
                 "https://www.youtube.com/results?search_query=$encoded",
-                maxBytes = 256 * 1024,
-                stopRegex = VIDEO_ID_JSON_RE
+                maxBytes = 650 * 1024,
+                stopRegex = VIDEO_RENDERER_ID_RE
             ) ?: return@runCatching null
-            val vidMatch = VIDEO_ID_JSON_RE.find(searchHtml) ?: return@runCatching null
+            val vidMatch = VIDEO_RENDERER_ID_RE.find(searchHtml)
+                ?: VIDEO_ID_JSON_RE.find(searchHtml)
+                ?: return@runCatching null
             val videoId = vidMatch.groupValues[1]
             val watchHtml = fetchYoutubeSnippet(
                 "https://www.youtube.com/watch?v=$videoId",
-                maxBytes = 350 * 1024,
+                maxBytes = 750 * 1024,
                 stopRegex = CATEGORY_JSON_RE
             ) ?: return@runCatching null
             val catMatch = CATEGORY_JSON_RE.find(watchHtml) ?: return@runCatching null
-            isAllowedYoutubeCategory(catMatch.groupValues[1])
+            val titlePart = WATCH_TITLE_JSON_RE.find(watchHtml)?.groupValues?.get(1).orEmpty()
+            val authorPart = WATCH_AUTHOR_JSON_RE.find(watchHtml)?.groupValues?.get(1).orEmpty()
+            isAllowedYoutubeCategory(catMatch.groupValues[1], "$titlePart $authorPart $clean")
         }.getOrNull()
     }
 
@@ -580,6 +615,15 @@ object YoutubeEducationFilter {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun containsStrictWord(haystack: String, keyword: String): Boolean {
+        val k = keyword.trim().lowercase(Locale.US)
+        if (k.isEmpty()) return false
+        if (ASCII_WORD_RE.matches(k)) {
+            return Regex("(?<![a-z0-9])${Regex.escape(k)}(?![a-z0-9])").containsMatchIn(haystack)
+        }
+        return haystack.contains(k)
     }
 
     private fun containsKeyword(haystack: String, keyword: String): Boolean {

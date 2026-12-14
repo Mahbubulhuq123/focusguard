@@ -23,7 +23,12 @@ object DomainAndYoutubeMatcher {
         "watch_player",
         "player_view",
         "next_gen_watch_layout",
-        "watch_while_time_bar_view"
+        "watch_while_time_bar_view",
+        "player_fragment_container",
+        "player_overlays",
+        "youtube_controls_overlay",
+        "watch_list",
+        "watch_panel"
     )
     private val MINIPLAYER_VIEW_IDS = listOf(
         "floaty_bar",
@@ -107,10 +112,12 @@ object DomainAndYoutubeMatcher {
         val isWatchScreen = lowerIds.any { id -> WATCH_VIEW_IDS.any { id.contains(it) } }
         if (!isWatchScreen) return YoutubeDecision.ALLOW
 
-        // Minimized miniplayer bar (Home / Subscriptions browse) should not trigger watch blocking
+        // Only treat as a minimized miniplayer bar when Home/Subscriptions browse nav tabs are visible
+        // AND no expanded watch metadata cues exist (floaty_bar stays in next_gen_watch_layout even during playback).
         val hasMiniplayer = lowerIds.any { id -> MINIPLAYER_VIEW_IDS.any { id.contains(it) } }
         val hasExpandedWatchCue = lowerTexts.any { t -> MINIPLAYER_WATCH_CUES.any { cue -> t.contains(cue) } }
-        if (hasMiniplayer && !hasExpandedWatchCue) {
+        val hasBrowseNavTabs = lowerTexts.any { it == "home" } && lowerTexts.any { it == "subscriptions" }
+        if (hasMiniplayer && !hasExpandedWatchCue && hasBrowseNavTabs) {
             return YoutubeDecision.ALLOW
         }
 

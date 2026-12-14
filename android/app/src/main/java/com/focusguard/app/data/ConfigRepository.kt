@@ -1,6 +1,7 @@
 package com.focusguard.app.data
 
 import android.content.Context
+import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.OtpManager
 import com.focusguard.app.core.RelayClient
@@ -484,6 +485,15 @@ class ConfigRepository private constructor(context: Context) {
         val cur = _config.value
         if (cur.youtube.blockedChannels.any { it.equals(clean, ignoreCase = true) }) return
         save(cur.copy(youtube = cur.youtube.copy(blockedChannels = cur.youtube.blockedChannels + clean)))
+    }
+
+    fun registerYoutubePackage(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isEmpty() || !clean.contains('.') || clean == "com.focusguard.app") return
+        if (AppCatalog.isYoutubeApp(clean)) return
+        val cur = _config.value
+        if (cur.youtube.extraYoutubePackages.any { it.equals(clean, ignoreCase = true) }) return
+        save(cur.copy(youtube = cur.youtube.copy(extraYoutubePackages = cur.youtube.extraYoutubePackages + clean)))
     }
 
     // --- PROTECTED ACTIONS (require active unlock!) ---

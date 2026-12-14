@@ -1485,6 +1485,7 @@ private fun BlockingTab(
         YoutubeScanDialog(
             initialChannels = importedChannels,
             initialSourceLabel = importedLabel,
+            onRegisterYoutubePackage = { pkg -> repo.registerYoutubePackage(pkg) },
             onDismiss = {
                 showYtScanner = false
                 importedChannels = null
