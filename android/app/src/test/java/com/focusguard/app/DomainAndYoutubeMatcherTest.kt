@@ -326,5 +326,39 @@ class DomainAndYoutubeMatcherTest {
                 config = cfg
             )
         )
+
+        // 6. Display Name (@handle) entries match watch screens showing EITHER the display name OR @handle
+        val pairedCfg = YoutubeConfig(
+            enabled = true,
+            blockShorts = true,
+            strictWhitelist = true,
+            allowEducationalVideos = false,
+            whitelistedChannels = listOf("10 Minute School (@10msmain)", "3Blue1Brown (@3blue1brown)"),
+            blockedChannels = listOf("SamZone (@samzonebd)")
+        )
+        assertEquals(
+            YoutubeDecision.ALLOW,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Physics Class", "10 Minute School", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = pairedCfg
+            )
+        )
+        assertEquals(
+            YoutubeDecision.ALLOW,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Linear Algebra", "@3blue1brown", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = pairedCfg
+            )
+        )
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Phone Review", "SamZone", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = pairedCfg
+            )
+        )
     }
 }

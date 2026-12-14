@@ -146,4 +146,31 @@ class YoutubeEducationFilterTest {
         assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Entertainment"))
         assertFalse(YoutubeEducationFilter.isAllowedYoutubeCategory("Music"))
     }
+
+    @Test
+    fun channelDisplayFormattingHtmlParsingAndAccessibilityHandlePairingWork() {
+        assertEquals("Ayman Sadiq (@aymansadiq)", YoutubeEducationFilter.formatChannelEntry("Ayman Sadiq", "@aymansadiq"))
+        assertEquals("10 Minute School (@10msmain)", YoutubeEducationFilter.formatChannelEntry("10 Minute School", "10msmain"))
+        assertEquals("3Blue1Brown", YoutubeEducationFilter.formatChannelEntry("3Blue1Brown", ""))
+        assertEquals("@mitocw", YoutubeEducationFilter.formatChannelEntry("", "@MITOCW"))
+
+        val sampleHtml = """
+            <html><head><meta property="og:title" content="Apna College"></head>
+            <body>{"vanityChannelUrl":"http://www.youtube.com/@ApnaCollegeOfficial"}</body></html>
+        """.trimIndent()
+        assertEquals(
+            "Apna College (@apnacollegeofficial)",
+            YoutubeEducationFilter.parseChannelDisplayFromHtml(sampleHtml, "https://www.youtube.com/@ApnaCollegeOfficial")
+        )
+
+        val pairedNodes = listOf(
+            AccessibilityNodeSnapshot("com.google.android.youtube:id/channel_title", "Ayman Sadiq", "", true),
+            AccessibilityNodeSnapshot("", "@aymansadiq", "", true),
+            AccessibilityNodeSnapshot("com.google.android.youtube:id/channel_title", "3Blue1Brown", "", true)
+        )
+        assertEquals(
+            listOf("Ayman Sadiq (@aymansadiq)", "3Blue1Brown"),
+            YoutubeEducationFilter.extractChannelsFromAccessibilityNodes(pairedNodes)
+        )
+    }
 }

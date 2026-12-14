@@ -1151,6 +1151,7 @@ private fun BlockingTab(
     var appQuery by remember { mutableStateOf("") }
     var showBrowseApps by remember { mutableStateOf(false) }
     var ytInput by remember { mutableStateOf("") }
+    var resolvingYt by remember { mutableStateOf(false) }
     var ytFilter by remember { mutableStateOf("") }
     var showAllWhitelisted by remember { mutableStateOf(false) }
     var showYtScanner by remember { mutableStateOf(false) }
@@ -1402,35 +1403,62 @@ private fun BlockingTab(
         OutlinedTextField(
             value = ytInput,
             onValueChange = { ytInput = it },
-            label = { Text("Or add manually (channel name or @handle)") },
+            label = { Text("Or add manually (channel URL, name, or @handle)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
+                enabled = !resolvingYt,
                 onClick = {
-                    runCatching { repo.addYoutubeWhitelist(ytInput) }
-                        .onSuccess { ytInput = ""; onNotify("Whitelisted channel added!", false) }
-                        .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                    val raw = ytInput.trim()
+                    if (raw.isEmpty()) {
+                        onNotify("Enter a YouTube channel name, @handle, or URL.", true)
+                        return@Button
+                    }
+                    resolvingYt = true
+                    scope.launch {
+                        val resolved = withContext(Dispatchers.IO) {
+                            YoutubeEducationFilter.resolveChannelDisplayLabel(raw)
+                        }
+                        resolvingYt = false
+                        runCatching { repo.addYoutubeWhitelist(resolved) }
+                            .onSuccess { ytInput = ""; onNotify("Whitelisted: $resolved", false) }
+                            .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("+ Whitelist")
+                Text(if (resolvingYt) "Resolving..." else "+ Whitelist")
             }
             Button(
+                enabled = !resolvingYt,
                 onClick = {
-                    runCatching { repo.addYoutubeBlocklist(ytInput) }
-                        .onSuccess { ytInput = ""; onNotify("Blocked channel added!", false) }
-                        .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                    val raw = ytInput.trim()
+                    if (raw.isEmpty()) {
+                        onNotify("Enter a YouTube channel name, @handle, or URL.", true)
+                        return@Button
+                    }
+                    resolvingYt = true
+                    scope.launch {
+                        val resolved = withContext(Dispatchers.IO) {
+                            YoutubeEducationFilter.resolveChannelDisplayLabel(raw)
+                        }
+                        resolvingYt = false
+                        runCatching { repo.addYoutubeBlocklist(resolved) }
+                            .onSuccess { ytInput = ""; onNotify("Blocked: $resolved", false) }
+                            .onFailure { onNotify(it.message ?: "Invalid channel.", true) }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgDanger, contentColor = FgText),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("+ Block Channel")
+                Text(if (resolvingYt) "Resolving..." else "+ Block Channel")
             }
         }
         Text("Approved Educational Channels (${config.youtube.whitelistedChannels.size}):", color = FgMuted, fontSize = 12.sp)
+        Text("Tap any whitelisted channel to remove it (always unlocked).", color = FgMuted, fontSize = 11.sp)
         if (config.youtube.whitelistedChannels.size > 12) {
             OutlinedTextField(
                 value = ytFilter,
@@ -1479,7 +1507,8 @@ private fun BlockingTab(
                                 .onSuccess { onNotify("Removed $ch.", false) }
                                 .onFailure { onNotify(it.message ?: "Unlock required to remove.", true) }
                         },
-                        label = { Text("$ch  ×", fontSize = 11.sp) }
+                        label = { Text("$ch  ×", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(labelColor = if (unlocked) FgText else FgMuted)
                     )
                 }
             }

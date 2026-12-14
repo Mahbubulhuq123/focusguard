@@ -220,6 +220,13 @@ object YoutubeEducationFilter {
     )
     private val VIDEO_ID_JSON_RE = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
     private val CATEGORY_JSON_RE = Regex("\"category\"\\s*:\\s*\"([^\"]+)\"")
+    private val OG_TITLE_META_RE = Regex("<meta\\s+property=[\"']og:title[\"']\\s+content=[\"']([^\"']{1,120})[\"']", RegexOption.IGNORE_CASE)
+    private val VANITY_HANDLE_RE = Regex("\"(?:vanityChannelUrl|canonicalBaseUrl)\"\\s*:\\s*\"(?:https?:\\\\?/\\\\?/www\\.youtube\\.com)?\\\\?/(@[A-Za-z0-9._-]+)\"", RegexOption.IGNORE_CASE)
+    private val CHANNEL_TITLE_META_RE = Regex("\"channelMetadataRenderer\"\\s*:\\s*\\{\\s*\"title\"\\s*:\\s*\"([^\"]{1,120})\"")
+    private val HANDLE_ONLY_RE = Regex("^@[A-Za-z0-9._-]{2,60}$")
+    private val HANDLE_IN_TEXT_RE = Regex("(@[A-Za-z0-9._-]{2,60})")
+    private val CHANNEL_ID_RE = Regex("^UC[\\w-]{22}$")
+    private val DISPLAY_AND_HANDLE_RE = Regex("^(.+?)\\s*\\((@[^()\\s]+)\\)$")
 
     private val YOUTUBE_UI_STOPWORDS = setOf(
         "home", "shorts", "subscriptions", "you", "library", "create", "notifications", "search",
@@ -270,6 +277,11 @@ object YoutubeEducationFilter {
 
         fun emit(raw: String) {
             val cleaned = cleanAccessibilityChannelName(raw) ?: return
+            if (HANDLE_ONLY_RE.matches(cleaned) && out.isNotEmpty() && !out.last().startsWith("@") && !out.last().contains("(@")) {
+                out[out.lastIndex] = formatChannelEntry(out.last(), cleaned)
+                seen.add(cleaned.lowercase(Locale.US))
+                return
+            }
             if (seen.add(cleaned.lowercase(Locale.US))) {
                 out.add(cleaned)
             }
@@ -417,12 +429,13 @@ object YoutubeEducationFilter {
                 name = item.trim()
             }
             val display = name.ifEmpty { handle.ifEmpty { id } }
+            val normHandle = normalizeHandle(handle)
             val key = display.lowercase(Locale.US)
             if (key.isEmpty() || !seen.add(key)) continue
             out.add(
                 ScannedChannel(
                     id = id,
-                    handle = handle.lowercase(Locale.US),
+                    handle = normHandle,
                     name = display,
                     description = desc.take(200),
                     isEducational = true,
@@ -493,6 +506,74 @@ object YoutubeEducationFilter {
         out.add(cur.toString())
         return out
     }
+
+    fun formatChannelEntry(name: String, handle: String = "", id: String = ""): String {
+        val cleanName = name.trim().replace(Regex("\\s+"), " ")
+        val cleanHandle = normalizeHandle(handle)
+        if (cleanName.isNotEmpty() && cleanHandle.isNotEmpty()) {
+            if (cleanName.equals(cleanHandle, ignoreCase = true)) return cleanHandle
+            if (cleanName.contains("($cleanHandle)", ignoreCase = true)) return cleanName
+            return "$cleanName ($cleanHandle)"
+        }
+        return cleanName.ifEmpty { cleanHandle.ifEmpty { id.trim() } }
+    }
+
+    internal fun parseChannelDisplayFromHtml(html: String, fallbackInput: String): String {
+        val rawTitle = OG_TITLE_META_RE.find(html)?.groupValues?.get(1)
+            ?: CHANNEL_TITLE_META_RE.find(html)?.groupValues?.get(1)
+            ?: ""
+        val decodedTitle = decodeHtmlAndJsonTitle(rawTitle)
+            .takeUnless { it.equals("YouTube", ignoreCase = true) }
+            .orEmpty()
+        val parsedHandle = VANITY_HANDLE_RE.find(html)?.groupValues?.get(1)
+            ?: HANDLE_IN_TEXT_RE.find(fallbackInput)?.groupValues?.get(1)
+            ?: ""
+        if (decodedTitle.isEmpty() && parsedHandle.isEmpty()) return fallbackInput.trim()
+        return formatChannelEntry(decodedTitle, parsedHandle, fallbackInput)
+    }
+
+    fun resolveChannelDisplayLabel(rawInput: String): String {
+        val clean = rawInput.trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty()) return ""
+        if (DISPLAY_AND_HANDLE_RE.matches(clean)) return clean
+
+        val lower = clean.lowercase(Locale.US)
+        val isUrl = lower.contains("youtube.com/") || lower.contains("youtu.be/")
+        val isHandle = HANDLE_ONLY_RE.matches(clean)
+        val isChannelId = CHANNEL_ID_RE.matches(clean)
+        if (!isUrl && !isHandle && !isChannelId) return clean
+
+        val targetUrl = when {
+            isHandle -> "https://www.youtube.com/$clean"
+            isChannelId -> "https://www.youtube.com/channel/$clean"
+            lower.startsWith("http://") || lower.startsWith("https://") -> clean
+            else -> "https://$clean"
+        }
+        val fetched = runCatching {
+            val html = fetchYoutubeSnippet(targetUrl, maxBytes = 256 * 1024, stopRegex = VANITY_HANDLE_RE)
+            if (html != null) parseChannelDisplayFromHtml(html, clean) else null
+        }.getOrNull()
+        if (!fetched.isNullOrBlank()) return fetched
+
+        // Offline fallback: strip full URL down to clean @handle if present
+        val fallbackHandle = HANDLE_IN_TEXT_RE.find(clean)?.groupValues?.get(1)
+        return if (isUrl && !fallbackHandle.isNullOrBlank()) normalizeHandle(fallbackHandle) else clean
+    }
+
+    private fun normalizeHandle(raw: String): String {
+        val trimmed = raw.trim().lowercase(Locale.US)
+        if (trimmed.isEmpty()) return ""
+        val withAt = if (trimmed.startsWith("@")) trimmed else "@$trimmed"
+        return if (HANDLE_ONLY_RE.matches(withAt)) withAt else ""
+    }
+
+    private fun decodeHtmlAndJsonTitle(raw: String): String =
+        raw.replace("\\u0026", "&")
+            .replace("&amp;", "&")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+            .replace("\\\"", "\"")
+            .trim()
 
     fun isAllowedYoutubeCategory(category: String, pageText: String = ""): Boolean {
         val clean = category.trim()

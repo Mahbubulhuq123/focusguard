@@ -71,6 +71,7 @@ object DomainAndYoutubeMatcher {
     private val WHITESPACE_RE = Regex("\\s+")
     private val NON_ALNUM_RE = Regex("[^\\p{L}\\p{N}]")
     private val SHORT_ASCII_TOKEN_RE = Regex("^[a-z0-9]{1,4}$")
+    private val DISPLAY_AND_HANDLE_RE = Regex("^(.+?)\\s*\\((@[^()\\s]+)\\)$")
     private val VIEWS_OR_AGO_RE = Regex(
         "(?:\\bviews?\\b|\\bago\\b|\\bsubscribers?\\b|\\bpremiered\\b|\\bstreamed\\b)",
         RegexOption.IGNORE_CASE
@@ -248,6 +249,16 @@ object DomainAndYoutubeMatcher {
     }
 
     internal fun matchesChannelToken(screenText: String, rawToken: String): Boolean {
+        val trimmed = rawToken.trim()
+        val paired = DISPLAY_AND_HANDLE_RE.matchEntire(trimmed)
+        if (paired != null) {
+            return matchesSingleChannelToken(screenText, paired.groupValues[1]) ||
+                matchesSingleChannelToken(screenText, paired.groupValues[2])
+        }
+        return matchesSingleChannelToken(screenText, trimmed)
+    }
+
+    private fun matchesSingleChannelToken(screenText: String, rawToken: String): Boolean {
         val needle = cleanChannelToken(rawToken)
         if (needle.isEmpty()) return false
         val hay = normalizeText(screenText)

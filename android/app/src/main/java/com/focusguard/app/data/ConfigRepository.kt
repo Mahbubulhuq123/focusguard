@@ -476,36 +476,74 @@ class ConfigRepository private constructor(context: Context) {
         save(cur.copy(blockedPackages = cur.blockedPackages + clean))
     }
 
+    private fun mergeYoutubeChannelEntry(existing: List<String>, rawEntry: String): List<String>? {
+        val clean = rawEntry.trim()
+        if (clean.isEmpty()) return null
+        val incomingTokens = extractChannelMatchKeys(clean)
+        val matchIdx = existing.indexOfFirst { cur ->
+            cur.equals(clean, ignoreCase = true) ||
+                extractChannelMatchKeys(cur).any { it in incomingTokens }
+        }
+        if (matchIdx >= 0) {
+            val current = existing[matchIdx]
+            // Upgrade a bare name or @handle to "Display Name (@handle)" when richer info arrives
+            if (clean.contains("(@") && !current.contains("(@")) {
+                return existing.toMutableList().apply { this[matchIdx] = clean }
+            }
+            return null
+        }
+        return existing + clean
+    }
+
+    private fun extractChannelMatchKeys(entry: String): Set<String> {
+        val trimmed = entry.trim()
+        val m = Regex("^(.+?)\\s*\\((@[^()\\s]+)\\)$").matchEntire(trimmed)
+        if (m != null) {
+            return setOf(
+                trimmed.lowercase(),
+                m.groupValues[1].trim().lowercase(),
+                m.groupValues[2].trim().lowercase()
+            )
+        }
+        return setOf(trimmed.lowercase())
+    }
+
     fun addYoutubeWhitelist(channel: String) {
         val clean = channel.trim()
         require(clean.isNotEmpty()) { "Enter a YouTube channel name or @handle." }
         val cur = _config.value
-        if (cur.youtube.whitelistedChannels.any { it.equals(clean, ignoreCase = true) }) return
-        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels + clean)))
+        val nextList = mergeYoutubeChannelEntry(cur.youtube.whitelistedChannels, clean) ?: return
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = nextList)))
     }
 
     fun addYoutubeWhitelistBatch(channels: List<String>): Int {
         val cur = _config.value
-        val existingLower = cur.youtube.whitelistedChannels.map { it.lowercase() }.toMutableSet()
-        val toAdd = mutableListOf<String>()
+        var working = cur.youtube.whitelistedChannels
+        var addedOrUpdated = 0
         for (raw in channels) {
-            val clean = raw.trim()
-            if (clean.isEmpty()) continue
-            if (existingLower.add(clean.lowercase())) {
-                toAdd.add(clean)
+            val nextList = mergeYoutubeChannelEntry(working, raw)
+            if (nextList != null) {
+                working = nextList
+                addedOrUpdated++
             }
         }
-        if (toAdd.isEmpty()) return 0
-        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels + toAdd)))
-        return toAdd.size
+        if (addedOrUpdated == 0) return 0
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = working)))
+        return addedOrUpdated
     }
 
     fun addYoutubeBlocklist(channel: String) {
         val clean = channel.trim()
         require(clean.isNotEmpty()) { "Enter a YouTube channel name or @handle." }
         val cur = _config.value
-        if (cur.youtube.blockedChannels.any { it.equals(clean, ignoreCase = true) }) return
-        save(cur.copy(youtube = cur.youtube.copy(blockedChannels = cur.youtube.blockedChannels + clean)))
+        val nextList = mergeYoutubeChannelEntry(cur.youtube.blockedChannels, clean) ?: return
+        save(cur.copy(youtube = cur.youtube.copy(blockedChannels = nextList)))
+    }
+
+    // Removing a channel from the YouTube whitelist only tightens blocking, so it never requires Settings Unlock / Partner OTP.
+    fun removeYoutubeWhitelist(channel: String) {
+        val cur = _config.value
+        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels.filterNot { it == channel })))
     }
 
     fun registerYoutubePackage(pkg: String) {
@@ -547,12 +585,6 @@ class ConfigRepository private constructor(context: Context) {
         requireUnlocked()
         val cur = _config.value
         save(cur.copy(blockedPackages = cur.blockedPackages.filterNot { it == pkg }))
-    }
-
-    fun removeYoutubeWhitelist(channel: String) {
-        requireUnlocked()
-        val cur = _config.value
-        save(cur.copy(youtube = cur.youtube.copy(whitelistedChannels = cur.youtube.whitelistedChannels.filterNot { it == channel })))
     }
 
     fun removeYoutubeBlocklist(channel: String) {

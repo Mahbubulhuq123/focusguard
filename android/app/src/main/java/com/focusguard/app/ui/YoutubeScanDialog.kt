@@ -512,9 +512,12 @@ fun YoutubeScanDialog(
                                     }
                                 )
                                 Column(Modifier.weight(1f)) {
-                                    Text(ch.name, color = FgText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    val displayTitle = YoutubeEducationFilter.formatChannelEntry(ch.name, ch.handle, ch.id)
+                                    Text(displayTitle, color = FgText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     val sub = buildString {
-                                        if (ch.handle.isNotBlank()) append(ch.handle)
+                                        if (ch.handle.isNotBlank() && !displayTitle.contains(ch.handle, ignoreCase = true)) {
+                                            append(ch.handle)
+                                        }
                                         if (ch.isEducational && ch.matchedReason.isNotBlank()) {
                                             if (isNotEmpty()) append(" • ")
                                             append("Edu: ${ch.matchedReason}")
@@ -552,7 +555,7 @@ fun YoutubeScanDialog(
                             onClick = {
                                 val chosenNames = list
                                     .filter { channelKey(it) in selectedKeys }
-                                    .map { it.name.ifBlank { it.handle } }
+                                    .map { YoutubeEducationFilter.formatChannelEntry(it.name, it.handle, it.id) }
                                     .filter { it.isNotBlank() }
                                 YoutubeScanSession.clear()
                                 onAddSelected(chosenNames)
