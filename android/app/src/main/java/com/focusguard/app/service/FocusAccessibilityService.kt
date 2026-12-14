@@ -1,11 +1,19 @@
 package com.focusguard.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.focusguard.app.core.AccessibilityNodeSnapshot
 import com.focusguard.app.core.AppCatalog
@@ -49,6 +57,8 @@ class FocusAccessibilityService : AccessibilityService() {
 
         private const val THROTTLE_MS = 350L
         private const val ALERT_COOLDOWN_MS = 120_000L
+        private const val BLOCK_DEBOUNCE_MS = 1200L
+        private const val PAUSE_BEFORE_LEAVE_MS = 220L
     }
 
     private fun isYoutubeClientPackage(pkg: String): Boolean =
@@ -57,6 +67,8 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastCheckMs = 0L
     private var lastTamperAlertMs = 0L
     private var lastScanToastMs = 0L
+    private var lastBlockTriggeredMs = 0L
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -164,19 +176,19 @@ class FocusAccessibilityService : AccessibilityService() {
             val root = rootInActiveWindow ?: return
             val texts = mutableListOf<String>()
             val viewIds = mutableListOf<String>()
-            collectTextsAndIds(root, texts, viewIds, maxNodes = 120)
+            collectYoutubeWatchTextsAndIds(root, texts, viewIds, maxNodes = 450)
             when (DomainAndYoutubeMatcher.evaluateYoutubeScreen(texts, viewIds, config.youtube)) {
                 YoutubeDecision.BLOCK_SHORTS -> {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                    launchBlockedScreen(
+                    stopPlaybackAndBlock(
+                        root = root,
                         target = "YouTube Shorts",
                         reason = "YouTube Educational-Only Mode",
                         endsAtMs = status.endsAtMs
                     )
                 }
                 YoutubeDecision.BLOCK_VIDEO -> {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                    launchBlockedScreen(
+                    stopPlaybackAndBlock(
+                        root = root,
                         target = "Non-Whitelisted YouTube Channel",
                         reason = "YouTube Educational-Only Mode",
                         endsAtMs = status.endsAtMs
@@ -188,6 +200,167 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        abandonServiceAudioFocus()
+        super.onDestroy()
+    }
+
+    private fun stopPlaybackAndBlock(
+        root: AccessibilityNodeInfo,
+        target: String,
+        reason: String,
+        endsAtMs: Long
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockTriggeredMs < BLOCK_DEBOUNCE_MS) return
+        lastBlockTriggeredMs = now
+
+        // Pause FIRST while YouTube is still foreground so Auto-PiP & background playback never trigger
+        tryClickPauseButton(root)
+        pauseMediaAndGrabAudioFocus()
+
+        mainHandler.postDelayed({
+            dispatchMediaPauseAndStop()
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            tryClickClosePlayerButton(rootInActiveWindow)
+            launchBlockedScreen(target = target, reason = reason, endsAtMs = endsAtMs)
+        }, PAUSE_BEFORE_LEAVE_MS)
+
+        // Follow-up sweeps to kill any delayed background audio resume or floating PiP window
+        mainHandler.postDelayed({
+            dispatchMediaPauseAndStop()
+            dismissFloatingYoutubePipWindows()
+        }, 550L)
+
+        mainHandler.postDelayed({
+            dispatchMediaPauseAndStop()
+            dismissFloatingYoutubePipWindows()
+        }, 1200L)
+
+        mainHandler.postDelayed({
+            abandonServiceAudioFocus()
+        }, 2500L)
+    }
+
+    private fun pauseMediaAndGrabAudioFocus() {
+        dispatchMediaPauseAndStop()
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            activeAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener {}
+                .build()
+            am.requestAudioFocus(req)
+            activeAudioFocusRequest = req
+        }
+    }
+
+    private fun abandonServiceAudioFocus() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            activeAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            activeAudioFocusRequest = null
+        }
+    }
+
+    private fun dispatchMediaPauseAndStop() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val t = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP, 0))
+        }
+    }
+
+    private fun tryClickPauseButton(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 160) {
+            val cur = queue.removeFirst()
+            visited++
+            val desc = cur.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            val txt = cur.text?.toString()?.trim()?.lowercase() ?: ""
+            val isPause = desc == "pause" || desc == "pause video" || txt == "pause" || txt == "pause video"
+            if (isPause && clickNodeOrParent(cur)) {
+                return true
+            }
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+
+    private fun tryClickClosePlayerButton(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 120) {
+            val cur = queue.removeFirst()
+            visited++
+            val id = cur.viewIdResourceName?.lowercase() ?: ""
+            val desc = cur.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            val isClose = desc == "close player" ||
+                desc == "dismiss" ||
+                desc == "close" ||
+                id.contains("miniplayer_close") ||
+                id.contains("close_button")
+            if (isClose && clickNodeOrParent(cur)) {
+                return true
+            }
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+
+    private fun dismissFloatingYoutubePipWindows() {
+        runCatching {
+            val screenHeight = resources.displayMetrics.heightPixels
+            if (screenHeight <= 0) return
+            val allWindows = windows ?: return
+            for (win in allWindows) {
+                if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val winRoot = win.root ?: continue
+                val winPkg = winRoot.packageName?.toString() ?: continue
+                if (!isYoutubeClientPackage(winPkg)) continue
+                val bounds = Rect()
+                win.getBoundsInScreen(bounds)
+                if (bounds.height() <= 0 || bounds.height() >= (screenHeight * 0.65f)) continue
+
+                // Floating PiP window detected — click Close/Dismiss or Pause inside it
+                if (!tryClickClosePlayerButton(winRoot)) {
+                    tryClickPauseButton(winRoot)
+                }
+            }
+        }
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var target: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (target != null && depth < 4) {
+            if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            target = target.parent
+            depth++
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
 
     private fun launchBlockedScreen(target: String, reason: String, endsAtMs: Long) {
         val intent = Intent(this, BlockedActivity::class.java).apply {
@@ -234,24 +407,71 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectTextsAndIds(
+    private fun collectYoutubeWatchTextsAndIds(
         node: AccessibilityNodeInfo?,
         texts: MutableList<String>,
         viewIds: MutableList<String>,
         maxNodes: Int
     ) {
         if (node == null) return
+        // Pre-order DFS walks YouTube top-to-bottom (Player -> Title -> Channel Row -> Action Bar -> Comments -> Up Next)
+        // so stopping text collection at "Comments" / "Up next" / "Related" never misses the channel row above it
+        // and prevents recommended channels below a distracting video from falsely whitelisting it.
         val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(node)
+        stack.addLast(node)
         var visited = 0
+        var seenWatchContent = false
+        var nonControlCount = 0
+        var stopCollectingTexts = false
         while (stack.isNotEmpty() && visited < maxNodes) {
-            val cur = stack.removeFirst()
+            val cur = stack.removeLast()
             visited++
             cur.viewIdResourceName?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
-            cur.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
-            cur.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
-            for (i in 0 until cur.childCount) {
-                cur.getChild(i)?.let { stack.add(it) }
+
+            if (!stopCollectingTexts) {
+                val txt = cur.text?.toString()?.trim() ?: ""
+                val desc = cur.contentDescription?.toString()?.trim() ?: ""
+                val lowerTxt = txt.lowercase()
+                val lowerDesc = desc.lowercase()
+
+                val isFeedBoundary = seenWatchContent && (
+                    lowerTxt == "comments" ||
+                        lowerTxt.startsWith("comments ") ||
+                        lowerTxt == "up next" ||
+                        lowerTxt == "related" ||
+                        lowerTxt.startsWith("related ") ||
+                        lowerDesc == "comments" ||
+                        lowerDesc == "up next"
+                    )
+                if (isFeedBoundary) {
+                    stopCollectingTexts = true
+                } else {
+                    if (txt.isNotEmpty()) {
+                        texts.add(txt)
+                        if (!DomainAndYoutubeMatcher.isPlayerControlOnlyText(txt)) {
+                            nonControlCount++
+                        }
+                        if (lowerTxt.contains("subscribe") || lowerTxt.contains("views") || nonControlCount >= 2) {
+                            seenWatchContent = true
+                        }
+                    }
+                    if (desc.isNotEmpty()) {
+                        texts.add(desc)
+                        if (!DomainAndYoutubeMatcher.isPlayerControlOnlyText(desc)) {
+                            nonControlCount++
+                        }
+                        if (lowerDesc.contains("subscribe") || lowerDesc.contains("views") || nonControlCount >= 2) {
+                            seenWatchContent = true
+                        }
+                    }
+                }
+            }
+
+            if (stopCollectingTexts && viewIds.isNotEmpty()) {
+                break
+            }
+            for (i in cur.childCount - 1 downTo 0) {
+                cur.getChild(i)?.let { stack.addLast(it) }
             }
         }
     }

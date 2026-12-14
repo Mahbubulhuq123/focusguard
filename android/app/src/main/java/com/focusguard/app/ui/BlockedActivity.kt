@@ -1,7 +1,13 @@
 package com.focusguard.app.ui
 
+import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -42,6 +48,46 @@ class BlockedActivity : ComponentActivity() {
         const val EXTRA_TARGET = "extra_target"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_ENDS_AT_MS = "extra_ends_at_ms"
+    }
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    override fun onResume() {
+        super.onResume()
+        silencingAudioFocusAndPause()
+    }
+
+    override fun onDestroy() {
+        abandonAudioFocus()
+        super.onDestroy()
+    }
+
+    private fun silencingAudioFocusAndPause() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val t = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener {}
+                .build()
+            am.requestAudioFocus(req)
+            audioFocusRequest = req
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

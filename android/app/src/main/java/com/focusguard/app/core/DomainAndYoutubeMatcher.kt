@@ -24,6 +24,42 @@ object DomainAndYoutubeMatcher {
         "next_gen_watch_layout",
         "watch_while_time_bar_view"
     )
+    private val MINIPLAYER_VIEW_IDS = listOf(
+        "floaty_bar",
+        "miniplayer",
+        "watch_while_miniplayer"
+    )
+    private val MINIPLAYER_WATCH_CUES = listOf(
+        "subscribe",
+        "subscribed",
+        "subscribers",
+        "comments",
+        "share",
+        "remix"
+    )
+    private val PLAYER_CONTROL_EXACT = setOf(
+        "play", "play video", "pause", "pause video",
+        "next", "next video", "previous", "previous video",
+        "captions", "subtitles", "turn on captions", "turn off captions",
+        "settings", "more options", "more actions", "video settings",
+        "autoplay", "autoplay is on", "autoplay is off",
+        "cast", "cast. disconnected", "connect to a device",
+        "enter fullscreen", "exit fullscreen", "full screen", "enter full screen", "exit full screen",
+        "collapse", "minimize", "close", "close player", "dismiss", "hide controls", "show controls",
+        "replay", "replay video", "seek", "seek slider", "video player", "player",
+        "forward", "rewind", "skip", "skip ad", "skip ads", "skip segment", "skip intro", "skip sponsor",
+        "quality", "playback speed", "speed", "lock screen", "screen locked", "tap to unlock",
+        "mute", "unmute", "volume", "loop", "loop video", "ambient mode", "stable volume",
+        "chapters", "view chapters", "more videos", "suggested videos", "watch on tv",
+        "copy timestamp", "copy video url", "download video", "save to playlist"
+    )
+    private val TIMESTAMP_RE = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:/|of)\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?$")
+    private val SPOKEN_TIME_RE = Regex("^\\d+\\s+(?:hour|minute|second)s?(?:\\s+\\d+\\s+(?:hour|minute|second)s?)*(?:\\s+of\\s+\\d+\\s+(?:hour|minute|second)s?(?:\\s+\\d+\\s+(?:hour|minute|second)s?)*)?$")
+    private val NUMERIC_SYMBOL_RE = Regex("^[\\d.,\\s/:%+-]+$")
+    private val SPEED_RE = Regex("^\\d+(?:\\.\\d+)?x$")
+    private val QUALITY_RE = Regex("^\\d{3,4}p(?:\\d{2})?(?:\\s*hdr)?$")
+    private val WHITESPACE_RE = Regex("\\s+")
+    private val NON_ALNUM_RE = Regex("[^\\p{L}\\p{N}]")
 
     fun normalizeDomain(raw: String): String? {
         var s = raw.trim().lowercase(Locale.US)
@@ -70,10 +106,22 @@ object DomainAndYoutubeMatcher {
         val isWatchScreen = lowerIds.any { id -> WATCH_VIEW_IDS.any { id.contains(it) } }
         if (!isWatchScreen) return YoutubeDecision.ALLOW
 
+        // Minimized miniplayer bar (Home / Subscriptions browse) should not trigger watch blocking
+        val hasMiniplayer = lowerIds.any { id -> MINIPLAYER_VIEW_IDS.any { id.contains(it) } }
+        val hasExpandedWatchCue = lowerTexts.any { t -> MINIPLAYER_WATCH_CUES.any { cue -> t.contains(cue) } }
+        if (hasMiniplayer && !hasExpandedWatchCue) {
+            return YoutubeDecision.ALLOW
+        }
+
+        // Ignore player-control-only overlays (loading frame or Fullscreen mode where channel metadata is hidden)
+        val contentTexts = lowerTexts.filterNot { isPlayerControlOnlyText(it) }
+        if (contentTexts.isEmpty()) {
+            return YoutubeDecision.ALLOW
+        }
+
         // Explicit blocklist always overrides whitelist
         for (blocked in config.blockedChannels) {
-            val needle = cleanChannelToken(blocked)
-            if (needle.isNotEmpty() && lowerTexts.any { it.contains(needle) }) {
+            if (contentTexts.any { matchesChannelToken(it, blocked) }) {
                 return YoutubeDecision.BLOCK_VIDEO
             }
         }
@@ -83,22 +131,74 @@ object DomainAndYoutubeMatcher {
         }
 
         for (allowed in config.whitelistedChannels) {
-            val needle = cleanChannelToken(allowed)
-            if (needle.isNotEmpty() && lowerTexts.any { it.contains(needle) }) {
+            if (contentTexts.any { matchesChannelToken(it, allowed) }) {
                 return YoutubeDecision.ALLOW
             }
         }
 
-        // Only block once channel/video metadata texts are visible to avoid false blocks during loading
-        return if (lowerTexts.isNotEmpty()) YoutubeDecision.BLOCK_VIDEO else YoutubeDecision.ALLOW
+        return YoutubeDecision.BLOCK_VIDEO
     }
 
+    internal fun isPlayerControlOnlyText(raw: String): Boolean {
+        val t = normalizeText(raw)
+        if (t.isEmpty()) return true
+        if (t in PLAYER_CONTROL_EXACT) return true
+        if (TIMESTAMP_RE.matches(t) || SPOKEN_TIME_RE.matches(t) || NUMERIC_SYMBOL_RE.matches(t)) return true
+        if (SPEED_RE.matches(t) || QUALITY_RE.matches(t)) return true
+        if (t.startsWith("seek to ") ||
+            t.startsWith("double tap to seek") ||
+            t.startsWith("fast forward ") ||
+            t.startsWith("rewind ") ||
+            t.startsWith("skip ") ||
+            t.startsWith("autoplay ") ||
+            t.startsWith("playback speed")
+        ) {
+            return true
+        }
+        return false
+    }
+
+    internal fun matchesChannelToken(screenText: String, rawToken: String): Boolean {
+        val needle = cleanChannelToken(rawToken)
+        if (needle.isEmpty()) return false
+        val hay = normalizeText(screenText)
+        if (hay.isEmpty()) return false
+        if (hay.contains(needle)) return true
+        val compactNeedle = compactAlnum(needle)
+        if (compactNeedle.length >= 4) {
+            val compactHay = compactAlnum(hay)
+            if (compactHay.contains(compactNeedle)) return true
+        }
+        return false
+    }
+
+    private fun normalizeText(raw: String): String {
+        return raw.trim()
+            .lowercase(Locale.US)
+            .replace('\u2019', '\'')
+            .replace('\u2018', '\'')
+            .replace('\u2013', '-')
+            .replace('\u2014', '-')
+            .replace(WHITESPACE_RE, " ")
+    }
+
+    private fun compactAlnum(text: String): String = NON_ALNUM_RE.replace(text, "")
+
     private fun cleanChannelToken(raw: String): String {
-        val cleaned = raw.trim().lowercase(Locale.US)
-            .removePrefix("https://www.youtube.com/")
-            .removePrefix("https://youtube.com/")
+        var cleaned = normalizeText(raw)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("youtube.com/")
+            .removePrefix("youtu.be/")
+            .removePrefix("c/")
+            .removePrefix("channel/")
+            .removePrefix("user/")
             .removePrefix("@")
             .trim('/')
+        val queryIdx = cleaned.indexOfAny(charArrayOf('?', '#'))
+        if (queryIdx >= 0) cleaned = cleaned.substring(0, queryIdx).trim('/')
         return cleaned
     }
 }
