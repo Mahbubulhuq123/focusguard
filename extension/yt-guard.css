@@ -263,6 +263,7 @@ html.fg-active.fg-feed-filter ytd-in-feed-ad-layout-renderer {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+  margin-top: 20px;
 }
 
 @media (prefers-reduced-motion: reduce) {

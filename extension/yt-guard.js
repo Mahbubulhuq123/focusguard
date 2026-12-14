@@ -106,7 +106,7 @@
     document.documentElement.classList.remove('fg-hub-mode');
   }
 
-  function renderOverlay({ title, subtitle, metaText, showHubSearch, showChannels }) {
+  function renderOverlay({ title, subtitle, metaText, showHubSearch, showChannels, showHomeButton = true }) {
     const root = document.getElementById(OVERLAY_ID) || document.createElement('div');
     root.id = OVERLAY_ID;
     root.textContent = '';
@@ -180,7 +180,7 @@
       if (channels.length === 0) {
         const empty = document.createElement('span');
         empty.className = 'fg-subtitle';
-        empty.textContent = 'Add educational channels in the FocusGuard dashboard (http://127.0.0.1:48291).';
+        empty.textContent = 'Add educational channels in the FocusGuard Desktop App.';
         grid.append(empty);
       } else {
         for (const ch of channels) {
@@ -196,20 +196,14 @@
       panel.append(grid);
     }
 
-    if (!showHubSearch) {
+    if (showHomeButton) {
       const actions = document.createElement('div');
       actions.className = 'fg-actions';
       const backBtn = document.createElement('a');
       backBtn.className = 'fg-btn';
       backBtn.href = 'https://www.youtube.com/';
-      backBtn.textContent = 'Back to Study Hub';
-      const dashBtn = document.createElement('a');
-      dashBtn.className = 'fg-btn fg-btn-secondary';
-      dashBtn.href = 'http://127.0.0.1:48291/';
-      dashBtn.target = '_blank';
-      dashBtn.rel = 'noopener noreferrer';
-      dashBtn.textContent = 'Open Dashboard';
-      actions.append(backBtn, dashBtn);
+      backBtn.textContent = 'Back to YouTube Home';
+      actions.append(backBtn);
       panel.append(actions);
     }
 
@@ -486,7 +480,8 @@
         title: 'Checking Video...',
         subtitle: 'Verifying channel whitelist and YouTube Education category.',
         showHubSearch: false,
-        showChannels: false
+        showChannels: false,
+        showHomeButton: false
       });
 
       window.dispatchEvent(new CustomEvent('FG_REQUEST_PROBE'));
