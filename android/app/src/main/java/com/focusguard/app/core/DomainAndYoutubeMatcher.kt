@@ -10,6 +10,10 @@ enum class YoutubeDecision {
     CHECK_EDUCATIONAL
 }
 
+data class PositionedWatchText(val top: Int, val left: Int, val text: String)
+
+data class WatchHeaderExtraction(val texts: List<String>, val hasHeaderCues: Boolean)
+
 object DomainAndYoutubeMatcher {
 
     private val DOMAIN_RE = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -66,6 +70,27 @@ object DomainAndYoutubeMatcher {
     private val QUALITY_RE = Regex("^\\d{3,4}p(?:\\d{2})?(?:\\s*hdr)?$")
     private val WHITESPACE_RE = Regex("\\s+")
     private val NON_ALNUM_RE = Regex("[^\\p{L}\\p{N}]")
+    private val SHORT_ASCII_TOKEN_RE = Regex("^[a-z0-9]{1,4}$")
+    private val VIEWS_OR_AGO_RE = Regex(
+        "(?:\\bviews?\\b|\\bago\\b|\\bsubscribers?\\b|\\bpremiered\\b|\\bstreamed\\b)",
+        RegexOption.IGNORE_CASE
+    )
+    private val ACTION_BAR_EXACT = setOf(
+        "share", "remix", "download", "save", "clip", "thanks", "super thanks", "report", "stop ads"
+    )
+    private val ACTION_BAR_PREFIXES = listOf(
+        "share ", "save ", "download ", "remix ", "clip ", "like this video", "dislike this video"
+    )
+    private val CHANNEL_ROW_EXACT = setOf(
+        "subscribe", "subscribed", "unsubscribe", "join", "notification settings"
+    )
+    private val LOWER_SECTION_EXACT = setOf(
+        "comments", "up next", "related", "suggested", "live chat", "for you",
+        "recently uploaded", "watched", "all", "watch later", "chapters", "description"
+    )
+    private val LOWER_SECTION_PREFIXES = listOf(
+        "comments ", "add a comment", "related ", "from ", "next:", "next •"
+    )
 
     fun normalizeDomain(raw: String): String? {
         var s = raw.trim().lowercase(Locale.US)
@@ -155,6 +180,54 @@ object DomainAndYoutubeMatcher {
         return YoutubeDecision.BLOCK_VIDEO
     }
 
+    fun extractWatchHeaderTexts(
+        nodes: List<PositionedWatchText>,
+        bandTop: Int,
+        screenHeight: Int
+    ): WatchHeaderExtraction {
+        val bandBottom = bandTop + (screenHeight * 0.24f).toInt()
+        val sortedMeta = nodes
+            .filter { it.top in bandTop..bandBottom }
+            .sortedWith(compareBy<PositionedWatchText>({ it.top }, { it.left }))
+
+        val metadataTexts = mutableListOf<String>()
+        var meaningfulCount = 0
+        var hasHeaderCues = false
+        var channelRowTop = -1
+        val channelRowTolerance = (screenHeight * 0.045f).toInt()
+
+        for (item in sortedMeta) {
+            val lower = normalizeText(item.text)
+            if (lower.isEmpty()) continue
+            if (channelRowTop >= 0 && item.top > channelRowTop + channelRowTolerance) {
+                break
+            }
+            val isActionBar = lower in ACTION_BAR_EXACT || ACTION_BAR_PREFIXES.any { lower.startsWith(it) }
+            if (meaningfulCount >= 1 && isActionBar) {
+                hasHeaderCues = true
+                break
+            }
+            val isLowerBoundary = lower in LOWER_SECTION_EXACT || LOWER_SECTION_PREFIXES.any { lower.startsWith(it) }
+            if (meaningfulCount >= 1 && isLowerBoundary) {
+                break
+            }
+
+            metadataTexts.add(item.text)
+            if (!isPlayerControlOnlyText(item.text)) {
+                meaningfulCount++
+            }
+            val isChannelCue = lower in CHANNEL_ROW_EXACT || lower.contains("subscriber")
+            if (meaningfulCount >= 1 && isChannelCue) {
+                hasHeaderCues = true
+                if (channelRowTop < 0) channelRowTop = item.top
+            } else if (meaningfulCount >= 1 && VIEWS_OR_AGO_RE.containsMatchIn(lower)) {
+                hasHeaderCues = true
+            }
+        }
+
+        return WatchHeaderExtraction(metadataTexts, hasHeaderCues)
+    }
+
     internal fun isPlayerControlOnlyText(raw: String): Boolean {
         val t = normalizeText(raw)
         if (t.isEmpty()) return true
@@ -179,11 +252,17 @@ object DomainAndYoutubeMatcher {
         if (needle.isEmpty()) return false
         val hay = normalizeText(screenText)
         if (hay.isEmpty()) return false
+        if (SHORT_ASCII_TOKEN_RE.matches(needle)) {
+            return Regex("(?<![a-z0-9])${Regex.escape(needle)}(?![a-z0-9])").containsMatchIn(hay)
+        }
         if (hay.contains(needle)) return true
         val compactNeedle = compactAlnum(needle)
-        if (compactNeedle.length >= 4) {
+        if (compactNeedle.length >= 5) {
             val compactHay = compactAlnum(hay)
             if (compactHay.contains(compactNeedle)) return true
+        } else if (compactNeedle.length == 4) {
+            val compactHay = compactAlnum(hay)
+            if (compactHay == compactNeedle) return true
         }
         return false
     }

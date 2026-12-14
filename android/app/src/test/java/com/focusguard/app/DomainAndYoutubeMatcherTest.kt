@@ -1,10 +1,13 @@
 package com.focusguard.app
 
 import com.focusguard.app.core.DomainAndYoutubeMatcher
+import com.focusguard.app.core.PositionedWatchText
 import com.focusguard.app.core.YoutubeDecision
 import com.focusguard.app.model.YoutubeConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DomainAndYoutubeMatcherTest {
@@ -214,5 +217,114 @@ class DomainAndYoutubeMatcherTest {
                 )
             )
         }
+    }
+
+    @Test
+    fun watchHeaderExtractionPreventsRecommendationFilterChipAndWatchLaterLeakage() {
+        val cfg = YoutubeConfig(
+            enabled = true,
+            blockShorts = true,
+            strictWhitelist = true,
+            allowEducationalVideos = true,
+            whitelistedChannels = listOf("3Blue1Brown", "10 Minute School", "CS", "AI"),
+            blockedChannels = emptyList()
+        )
+        val screenHeight = 2400
+        val bandTop = 780
+
+        // 1. Playing a non-educational recommended video after an educational video:
+        //    Educational topic chips ("Python", "Lectures") and a whitelisted recommendation ("3Blue1Brown")
+        //    appear right below the Action Bar — MUST NOT leak into header texts!
+        val postEduNodes = listOf(
+            PositionedWatchText(800, 24, "Late Night Dhaka Street Food"),
+            PositionedWatchText(880, 24, "85K views • 2 days ago ...more"),
+            PositionedWatchText(960, 24, "Foodie Vlogger"),
+            PositionedWatchText(965, 300, "210K subscribers"),
+            PositionedWatchText(965, 780, "Subscribe"),
+            PositionedWatchText(1060, 24, "Like this video along with 3,420 other people"),
+            PositionedWatchText(1060, 260, "Share"),
+            PositionedWatchText(1140, 24, "All"),
+            PositionedWatchText(1140, 120, "Python"),
+            PositionedWatchText(1140, 260, "Lectures"),
+            PositionedWatchText(1220, 24, "Essence of Linear Algebra"),
+            PositionedWatchText(1280, 24, "3Blue1Brown")
+        )
+        val extracted = DomainAndYoutubeMatcher.extractWatchHeaderTexts(postEduNodes, bandTop, screenHeight)
+        assertTrue(extracted.hasHeaderCues)
+        assertFalse(extracted.texts.any { it.contains("3Blue1Brown") || it.contains("Python") || it.contains("Lectures") })
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = extracted.texts,
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player", "app.revanced.android.youtube:id/watch_list"),
+                config = cfg
+            )
+        )
+
+        // 2. ReVanced with Remix/Download/Save AND Comments hidden: only Subscribe row separates
+        //    current video from an educational recommendation below -> Channel Row cutoff stops cleanly!
+        val revancedMinimalNodes = listOf(
+            PositionedWatchText(800, 24, "Inside the Mystery House"),
+            PositionedWatchText(870, 24, "Random Creator"),
+            PositionedWatchText(875, 750, "Subscribe"),
+            PositionedWatchText(1020, 24, "Python Full Course for Beginners"),
+            PositionedWatchText(1080, 24, "10 Minute School")
+        )
+        val extractedRevanced = DomainAndYoutubeMatcher.extractWatchHeaderTexts(revancedMinimalNodes, bandTop, screenHeight)
+        assertTrue(extractedRevanced.hasHeaderCues)
+        assertFalse(extractedRevanced.texts.any { it.contains("10 Minute School") || it.contains("Python") })
+        assertEquals(
+            YoutubeDecision.CHECK_EDUCATIONAL,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = extractedRevanced.texts,
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // 3. Collapsed Watch Later bar ("Next: Python Full Course", "Watch later • 1 / 15") -> excluded
+        val watchLaterNodes = listOf(
+            PositionedWatchText(800, 24, "Funny Prank Compilation"),
+            PositionedWatchText(870, 24, "Prankster Bro"),
+            PositionedWatchText(875, 750, "Subscribe"),
+            PositionedWatchText(960, 24, "Next: Python Full Course"),
+            PositionedWatchText(1000, 24, "Watch later • 1 / 15")
+        )
+        val extractedWl = DomainAndYoutubeMatcher.extractWatchHeaderTexts(watchLaterNodes, bandTop, screenHeight)
+        assertFalse(extractedWl.texts.any { it.contains("Python") || it.contains("Watch later") })
+        assertEquals(
+            YoutubeDecision.BLOCK_VIDEO,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = extractedWl.texts,
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+
+        // 4. Scrolled-down watch_list showing only comments/recommendations has hasHeaderCues == false
+        val scrolledNodes = listOf(
+            PositionedWatchText(810, 24, "Great explanation!"),
+            PositionedWatchText(900, 24, "Awesome video bro")
+        )
+        val extractedScrolled = DomainAndYoutubeMatcher.extractWatchHeaderTexts(scrolledNodes, bandTop, screenHeight)
+        assertFalse(extractedScrolled.hasHeaderCues)
+
+        // 5. Short whitelisted tokens ("CS", "AI") use word boundaries — must NOT match "daily" or "comics"
+        assertEquals(
+            YoutubeDecision.CHECK_EDUCATIONAL,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("My Daily Routine", "Comics World", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
+        assertEquals(
+            YoutubeDecision.ALLOW,
+            DomainAndYoutubeMatcher.evaluateYoutubeScreen(
+                nodeTexts = listOf("Graph Theory", "CS", "Subscribe"),
+                viewIds = listOf("app.revanced.android.youtube:id/watch_player"),
+                config = cfg
+            )
+        )
     }
 }
