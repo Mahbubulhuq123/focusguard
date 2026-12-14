@@ -1410,6 +1410,25 @@ test('browser policies keep //extensions unlocked and POST /api/youtube/subscrip
     // Re-running import adds 0 duplicates
     const imp2 = await (await fetch(`${base}/api/youtube/subscriptions/import-educational`, { method: 'POST' })).json();
     assert.equal(imp2.addedCount, 0);
+
+    // Removing a channel from the YouTube whitelist tightens blocking -> works without Settings unlock / OTP
+    const rmRes = await fetch(`${base}/api/youtube/whitelist/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'UCYO_jab_esuFRV4b17AJtAw', handle: '@3blue1brown' })
+    });
+    assert.equal(rmRes.status, 200);
+    const rmBody = await rmRes.json();
+    assert.equal(rmBody.youtube.whitelistedChannels.some((c) => c.handle === '@3blue1brown'), false);
+    assert.equal(rmBody.youtube.whitelistedChannels.some((c) => c.handle === '@apnacollegeofficial'), true);
+
+    // Weakening edits via PUT /api/config (e.g., clearing blockedChannels) still require Settings unlock
+    const lockedPut = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ youtube: { blockedChannels: [] } })
+    });
+    assert.equal(lockedPut.status, 401);
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

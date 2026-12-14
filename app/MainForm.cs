@@ -2694,6 +2694,15 @@ namespace FocusGuardApp
             string targetId = GetStr(visible[idx], "id", "");
             string targetHandle = GetStr(visible[idx], "handle", "");
 
+            if (fieldKey == "whitelistedChannels")
+            {
+                RunApiAction(
+                    "Removing whitelisted channel...",
+                    delegate { return _api.RemoveWhitelistedYoutubeChannel(targetId, targetHandle); },
+                    "Channel removed from whitelist.");
+                return;
+            }
+
             var ytCur = GetDict(_status, "youtube");
             var full = GetDictList(ytCur, fieldKey);
             var kept = new List<Dictionary<string, object>>();
@@ -3308,7 +3317,7 @@ namespace FocusGuardApp
             _txtYtInput.Enabled = true;
             _btnYtAddWhite.Enabled = true;
             _btnYtAddBlock.Enabled = true;
-            _btnYtRemoveWhite.Enabled = unlocked;
+            _btnYtRemoveWhite.Enabled = true;
             _btnYtRemoveBlock.Enabled = unlocked;
             _btnShieldLock.Enabled = unlocked;
             _btnImportBackup.Enabled = unlocked;

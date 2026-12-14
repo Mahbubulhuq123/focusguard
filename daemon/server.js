@@ -864,6 +864,32 @@ function createServer({
         return sendJson(res, 200, { ...buildPublicStatus(), addedChannel: resolved });
       }
 
+      // Removing a channel from the YouTube whitelist only tightens blocking, so it never requires Settings Unlock / Partner OTP.
+      if (req.method === 'POST' && pathname === '/api/youtube/whitelist/remove') {
+        const body = await readJsonBody(req);
+        const targetId = String(body.id || '').trim();
+        const targetHandle = normalizeHandle(body.handle || '');
+        if (!targetId && !targetHandle) {
+          return sendJson(res, 400, { error: 'Channel id or handle is required' });
+        }
+        const existing = (stateCache.config.youtube && stateCache.config.youtube.whitelistedChannels) || [];
+        const kept = existing.filter((ch) => {
+          const cid = String((ch && ch.id) || '').trim();
+          const chHandle = normalizeHandle((ch && ch.handle) || '');
+          if (targetId && cid === targetId) return false;
+          if (!targetId && targetHandle && chHandle === targetHandle) return false;
+          if (targetHandle && !cid && chHandle === targetHandle) return false;
+          return true;
+        });
+        const nextCfg = validateConfigUpdate(
+          { youtube: { whitelistedChannels: kept } },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
       if (req.method === 'POST' && pathname === '/api/partner/request-otp') {
         const body = await readJsonBody(req);
         const purpose = String(body.purpose || '').trim();

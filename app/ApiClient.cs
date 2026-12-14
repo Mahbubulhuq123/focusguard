@@ -145,6 +145,14 @@ namespace FocusGuardApp
             return Request("POST", "/api/youtube/subscriptions/import-educational", new Dictionary<string, object>(), false);
         }
 
+        public Dictionary<string, object> RemoveWhitelistedYoutubeChannel(string id, string handle)
+        {
+            var body = new Dictionary<string, object>();
+            body["id"] = id ?? "";
+            body["handle"] = handle ?? "";
+            return Request("POST", "/api/youtube/whitelist/remove", body, false);
+        }
+
         public Dictionary<string, object> LockShield()
         {
             return Request("POST", "/api/shield/lock", new Dictionary<string, object>(), true);
