@@ -220,6 +220,52 @@ async function resolveYoutubeChannel(rawInput) {
   return { id, handle, name: name || handle || id };
 }
 
+const SCAN_STRONG_EDU_KEYWORDS = [
+  'academy', 'school', 'college', 'university', 'institute', 'pathshala', 'shikho',
+  'udvash', '10 minute school', '10ms', 'apars', 'physics wallah', 'apna college',
+  'khan academy', '3blue1brown', 'veritasium', 'kurzgesagt', 'crashcourse', 'crash course',
+  'freecodecamp', 'ted-ed', 'nptel', 'neso academy', 'mit opencourseware', 'stanford',
+  'harvard', 'tutorial', 'tutorials', 'lecture', 'lectures', 'course', 'courses',
+  'physics', 'chemistry', 'mathematics', 'maths', 'biology', 'calculus', 'algebra',
+  'programming', 'coding', 'computer science', 'algorithm', 'data science', 'machine learning',
+  'engineering', 'medical', 'anatomy', 'ielts', 'hsc', 'ssc', 'admission', 'buet',
+  'quran', 'tafsir', 'hadith', 'sunnah', 'dawah', 'islamic', 'fiqh', 'shaykh', 'sheikh',
+  'mufti', 'ustadh', 'zakir naik', 'nouman ali', 'ahmadullah', 'mizanur rahman', 'abu taw haa'
+];
+
+const SCAN_GENERAL_EDU_KEYWORDS = [
+  'education', 'educational', 'learn', 'learning', 'study', 'lesson', 'lessons',
+  'exam', 'exams', 'science', 'scientific', 'math', 'code', 'developer', 'software',
+  'web dev', 'linux', 'cyber', 'medicine', 'economics', 'finance', 'geography',
+  'philosophy', 'psychology', 'grammar', 'vocabulary', 'arabic', 'scholar', 'documentary',
+  'knowledge', 'research', 'campus', 'gate', 'gre', 'sat'
+];
+
+const SCAN_DISTRACTION_KEYWORDS = [
+  'gaming', 'gamer', 'esports', 'gameplay', 'playthrough', 'pubg', 'free fire', 'valorant',
+  'vlog', 'vlogs', 'vlogger', 'prank', 'pranks', 'comedy', 'funny', 'meme', 'memes',
+  'roast', 'reaction', 'reacts', 'natok', 'drama', 'cinema', 'movie', 'movies', 'film',
+  'trailer', 'trailers', 'music video', 'official music', 'lyrics', 'songs', 'records',
+  'entertainment', 'shorts', 'tiktok', 'celebrity', 'gossip', 'football', 'cricket',
+  'highlights', 'wwe', 'anime', 'cartoon', 'asmr', 'mukbang', 'food review', 'troll'
+];
+
+function matchesScanKeyword(haystack, kw) {
+  if (kw.length <= 4 && /^[a-z0-9]+$/.test(kw)) {
+    return new RegExp(`(?<![a-z0-9])${kw}(?![a-z0-9])`, 'i').test(haystack);
+  }
+  return haystack.includes(kw);
+}
+
+function isEducationalScannedChannel(ch) {
+  const titleAndHandle = `${String(ch.name || '').toLowerCase()} ${String(ch.handle || '').toLowerCase()}`;
+  const fullText = `${titleAndHandle} ${String(ch.description || '').toLowerCase()}`;
+  if (SCAN_STRONG_EDU_KEYWORDS.some((k) => matchesScanKeyword(titleAndHandle, k))) return true;
+  if (SCAN_DISTRACTION_KEYWORDS.some((k) => matchesScanKeyword(fullText, k))) return false;
+  if (SCAN_STRONG_EDU_KEYWORDS.some((k) => matchesScanKeyword(fullText, k))) return true;
+  return SCAN_GENERAL_EDU_KEYWORDS.some((k) => matchesScanKeyword(fullText, k));
+}
+
 function createServer({
   dataDir = process.env.FOCUSGUARD_DATA_DIR || 'C:\\ProgramData\\FocusGuard',
   dashboardDir = path.join(__dirname, '..', 'dashboard'),
@@ -748,6 +794,55 @@ function createServer({
         const body = await readJsonBody(req);
         const resolved = await resolveYoutubeChannel(body.input);
         return sendJson(res, 200, resolved);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/youtube/subscriptions/import-educational') {
+        const scanPath = path.join(dataDir, 'subscriptions-scan.json');
+        if (!fs.existsSync(scanPath)) {
+          return sendJson(res, 400, {
+            error: 'No YouTube subscription scan found yet. Click "Scan My YT Subscriptions" in the FocusGuard browser extension first.'
+          });
+        }
+        const scanData = JSON.parse(fs.readFileSync(scanPath, 'utf8'));
+        const scanned = Array.isArray(scanData && scanData.channels) ? scanData.channels : [];
+        if (scanned.length === 0) {
+          return sendJson(res, 400, {
+            error: 'Your last YouTube subscription scan was empty. Open YouTube while signed in and click "Scan My YT Subscriptions" in the extension.'
+          });
+        }
+        const matched = scanned.filter((ch) => ch && isEducationalScannedChannel(ch));
+        const existing = (stateCache.config.youtube && stateCache.config.youtube.whitelistedChannels) || [];
+        const existingKeys = new Set();
+        for (const ch of existing) {
+          if (ch.id) existingKeys.add(`id:${String(ch.id).toLowerCase()}`);
+          if (ch.handle) existingKeys.add(`h:${String(ch.handle).toLowerCase()}`);
+        }
+        const toAdd = [];
+        for (const ch of matched) {
+          const id = extractChannelId(ch.id || '') || '';
+          const handle = normalizeHandle(ch.handle || '');
+          if (!id && !handle) continue;
+          if ((id && existingKeys.has(`id:${id.toLowerCase()}`)) || (handle && existingKeys.has(`h:${handle.toLowerCase()}`))) {
+            continue;
+          }
+          if (id) existingKeys.add(`id:${id.toLowerCase()}`);
+          if (handle) existingKeys.add(`h:${handle.toLowerCase()}`);
+          toAdd.push({ id, handle, name: String(ch.name || handle || id).trim().slice(0, 120) });
+        }
+        if (toAdd.length > 0) {
+          const nextCfg = validateConfigUpdate(
+            { youtube: { whitelistedChannels: [...existing, ...toAdd] } },
+            stateCache.config
+          );
+          persistConfig(nextCfg);
+          await runTick();
+        }
+        return sendJson(res, 200, {
+          ...buildPublicStatus(),
+          totalScanned: scanned.length,
+          matchedEducational: matched.length,
+          addedCount: toAdd.length
+        });
       }
 
       if (req.method === 'POST' && (pathname === '/api/youtube/whitelist/add' || pathname === '/api/youtube/blocklist/add')) {

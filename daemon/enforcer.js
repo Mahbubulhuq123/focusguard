@@ -20,32 +20,15 @@ const BROWSER_PROCESSES = {
 const BROWSER_POLICY_CONFIG = {
   chrome: {
     regPath: 'HKLM\\SOFTWARE\\Policies\\Google\\Chrome',
-    urlBlocklist: [
-      'chrome://extensions',
-      'chrome://extensions/*',
-      'chrome://settings/security'
-    ]
+    urlBlocklist: []
   },
   brave: {
     regPath: 'HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave',
-    urlBlocklist: [
-      'brave://extensions',
-      'brave://extensions/*',
-      'chrome://extensions',
-      'chrome://extensions/*',
-      'brave://settings/security',
-      'chrome://settings/security'
-    ]
+    urlBlocklist: []
   },
   edge: {
     regPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge',
-    urlBlocklist: [
-      'edge://extensions',
-      'edge://extensions/*',
-      'chrome://extensions',
-      'chrome://extensions/*',
-      'edge://settings/privacy'
-    ]
+    urlBlocklist: []
   }
 };
 
@@ -92,21 +75,14 @@ function syncHostsFile(domains, hostsPath = DEFAULT_HOSTS_PATH) {
   return true;
 }
 
-function applyBrowserPolicies({ shieldLocked, extensionsUnlocked }) {
+function applyBrowserPolicies({ shieldLocked }) {
   if (!shieldLocked) return;
-  for (const { regPath, urlBlocklist } of Object.values(BROWSER_POLICY_CONFIG)) {
+  for (const { regPath } of Object.values(BROWSER_POLICY_CONFIG)) {
     runSilent('reg.exe', ['add', regPath, '/v', 'DnsOverHttpsMode', '/t', 'REG_SZ', '/d', 'off', '/f']);
     runSilent('reg.exe', ['add', regPath, '/v', 'IncognitoModeAvailability', '/t', 'REG_DWORD', '/d', '1', '/f']);
     runSilent('reg.exe', ['add', regPath, '/v', 'BrowserGuestModeEnabled', '/t', 'REG_DWORD', '/d', '0', '/f']);
-
-    const listKey = `${regPath}\\URLBlocklist`;
-    if (extensionsUnlocked) {
-      runSilent('reg.exe', ['delete', listKey, '/f']);
-    } else {
-      urlBlocklist.forEach((pattern, idx) => {
-        runSilent('reg.exe', ['add', listKey, '/v', String(idx + 1), '/t', 'REG_SZ', '/d', pattern, '/f']);
-      });
-    }
+    // Never block browser //extensions pages so users can freely manage their other extensions.
+    runSilent('reg.exe', ['delete', `${regPath}\\URLBlocklist`, '/f']);
   }
 }
 

@@ -140,6 +140,11 @@ namespace FocusGuardApp
             return Request("POST", "/api/youtube/resolve", body, false);
         }
 
+        public Dictionary<string, object> ImportScannedEducationalChannels()
+        {
+            return Request("POST", "/api/youtube/subscriptions/import-educational", new Dictionary<string, object>(), false);
+        }
+
         public Dictionary<string, object> LockShield()
         {
             return Request("POST", "/api/shield/lock", new Dictionary<string, object>(), true);

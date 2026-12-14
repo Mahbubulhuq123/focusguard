@@ -180,6 +180,7 @@ namespace FocusGuardApp
         private TextBox _txtYtInput;
         private Button _btnYtAddWhite;
         private Button _btnYtAddBlock;
+        private Button _btnYtImportScan;
         private Label _lblYtWhiteTitle;
         private ListBox _lstYtWhite;
         private Button _btnYtRemoveWhite;
@@ -196,7 +197,6 @@ namespace FocusGuardApp
         private string _shownUpdateError = "";
         private Label _lblShieldInfo;
         private Button _btnShieldLock;
-        private Button _btnUnlockExt;
         private Panel _cardPartner;
         private Label _lblPartnerState;
         private Label _lblPartnerSub;
@@ -1397,6 +1397,11 @@ namespace FocusGuardApp
 
             _lblYtWhiteTitle = MakeFieldLabel("Approved Educational Channels", 0, 210);
 
+            _btnYtImportScan = MakeButton("Import YT Scan", Teal, Color.White, 132, 28);
+            _btnYtImportScan.Location = new Point(296, 205);
+            _btnYtImportScan.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnYtImportScan.Click += delegate { DoImportScannedYoutubeChannels(); };
+
             var lblFilter = MakeMuted("Filter:", 438, 210, 48);
             lblFilter.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
@@ -1424,7 +1429,7 @@ namespace FocusGuardApp
             _lstYtBlock.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
             panel.Controls.AddRange(new Control[] {
-                _lblYtWhiteTitle, lblFilter, _txtYtFilter, _btnYtRemoveWhite, _lstYtWhite,
+                _lblYtWhiteTitle, _btnYtImportScan, lblFilter, _txtYtFilter, _btnYtRemoveWhite, _lstYtWhite,
                 lblBlockTitle, _btnYtRemoveBlock, _lstYtBlock
             });
             return panel;
@@ -1474,16 +1479,7 @@ namespace FocusGuardApp
             _btnShieldLock = MakeButton("Activate / Re-Apply Shield Lock", Teal, Color.White, 225, 34);
             _btnShieldLock.Location = new Point(16, 72);
             _btnShieldLock.Click += delegate { DoLockShield(); };
-            _btnUnlockExt = MakeButton("Unlock Extensions Page (5 min)", SubBg, TextPrimary, 230, 34);
-            _btnUnlockExt.Location = new Point(252, 72);
-            _btnUnlockExt.Click += delegate
-            {
-                if (!ShowAreYouSureDialog("Unlock Browser Extensions Page?",
-                    "Temporarily unblocks chrome://extensions, edge://extensions, and brave://extensions for 5 minutes.\r\nTake 10 seconds before weakening browser protection.", Orange)) return;
-                RunApiAction("Unlocking extensions page...", delegate { return _api.UnlockExtensions(); },
-                    "Extensions page unlocked for 5 minutes. Reload policies in brave://policy if needed.");
-            };
-            cardShield.Controls.AddRange(new Control[] { _lblShieldInfo, _btnShieldLock, _btnUnlockExt });
+            cardShield.Controls.AddRange(new Control[] { _lblShieldInfo, _btnShieldLock });
             stack.Controls.Add(cardShield);
 
             // 3-Mode Uninstall & Settings Protection (OFF by default -> 10s Are You Sure? -> Pick Mode)
@@ -2079,12 +2075,11 @@ namespace FocusGuardApp
 
         private bool ShowAreYouSureDialog(string title, string description, Color accentColor)
         {
-            return ShowAreYouSureDialog(title, description, accentColor, "Stay Focused (Cancel)");
+            return ShowAreYouSureDialog(title, description, accentColor, "No");
         }
 
         private bool ShowAreYouSureDialog(string title, string description, Color accentColor, string cancelText)
         {
-            bool isNeutralCancel = string.Equals(cancelText, "No", StringComparison.OrdinalIgnoreCase);
             using (var dlg = new Form())
             {
                 dlg.Text = "FocusGuard — Defense Shield";
@@ -2135,7 +2130,7 @@ namespace FocusGuardApp
                     UseMnemonic = false
                 };
 
-                var btnCancel = MakeButton(cancelText, isNeutralCancel ? SubBg : Teal, isNeutralCancel ? TextPrimary : Color.White, 190, 36);
+                var btnCancel = MakeButton(cancelText, SubBg, TextPrimary, 190, 36);
                 btnCancel.Location = new Point(20, 178);
                 btnCancel.DialogResult = DialogResult.Cancel;
 
@@ -2154,9 +2149,7 @@ namespace FocusGuardApp
                         countdown.Stop();
                         btnProceed.Text = "Yes, I'm Sure — Continue";
                         btnProceed.Enabled = true;
-                        lblHint.Text = isNeutralCancel
-                            ? "Countdown complete. Click Continue to proceed, or No to cancel."
-                            : "Countdown complete. Click Continue to proceed, or Cancel to stay focused.";
+                        lblHint.Text = "Countdown complete. Click Continue to proceed, or No to cancel.";
                         lblHint.ForeColor = TextMuted;
                     }
                     else
@@ -3033,6 +3026,40 @@ namespace FocusGuardApp
             });
         }
 
+        private void DoImportScannedYoutubeChannels()
+        {
+            ShowBanner("Importing educational channels from your last YouTube scan...", false);
+            if (_btnYtImportScan != null) _btnYtImportScan.Enabled = false;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var st = _api.ImportScannedEducationalChannels();
+                    long added = GetLong(st, "addedCount");
+                    long matched = GetLong(st, "matchedEducational");
+                    long scanned = GetLong(st, "totalScanned");
+                    SafeUi(delegate
+                    {
+                        if (_btnYtImportScan != null) _btnYtImportScan.Enabled = true;
+                        _status = st;
+                        RenderStatus();
+                        string msg = added > 0
+                            ? string.Format("Added {0} educational YouTube channels ({1} educational matched from {2} scanned).", added, matched, scanned)
+                            : string.Format("All {0} matched educational channels from {1} scanned subscriptions are already whitelisted.", matched, scanned);
+                        ShowBanner(msg, false);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(delegate
+                    {
+                        if (_btnYtImportScan != null) _btnYtImportScan.Enabled = true;
+                        ShowBanner(ex.Message, true);
+                    });
+                }
+            });
+        }
+
         private void DoStartEnableProtection()
         {
             if (!ShowAreYouSureDialog("Enable Uninstall Protection?",
@@ -3284,7 +3311,6 @@ namespace FocusGuardApp
             _btnYtRemoveWhite.Enabled = unlocked;
             _btnYtRemoveBlock.Enabled = unlocked;
             _btnShieldLock.Enabled = unlocked;
-            _btnUnlockExt.Enabled = unlocked;
             _btnImportBackup.Enabled = unlocked;
             bool hasMasterPass = _status != null && GetBool(_status, "hasMasterPassword");
             _pnlChangePass.Visible = _protectionEnabled && _api.IsUnlocked && hasMasterPass;
@@ -3421,7 +3447,6 @@ namespace FocusGuardApp
                 long quickUntil = GetLong(_status, "quickFocusUntil");
                 long usageUntil = GetLong(_status, "usageLockoutUntil");
                 long serverTime = GetLong(_status, "serverTime");
-                long extUnlock = GetLong(_status, "extensionsUnlockUntil");
                 string schedName = GetStr(_status, "activeScheduleName", "");
 
                 _firstRunCard.Visible = !setupCompleted;
@@ -3565,10 +3590,9 @@ namespace FocusGuardApp
                     _btnClearClock.Visible = false;
                 }
 
-                string extNote = extUnlock > serverTime ? (" Extensions page unlocked (" + FormatRemaining(extUnlock - serverTime) + ").") : "";
                 _lblShieldInfo.Text = shieldLocked
-                    ? "Shield policies & ACLs active." + extNote
-                    : "Shield Lock not activated yet.";
+                    ? "Shield policies & ACLs active (DoH off, Incognito off; browser //extensions stays unlocked)."
+                    : "Shield Lock not activated yet (browser //extensions stays unlocked).";
 
                 bool hasLocalSrc = GetBool(_status, "localSourceAvailable");
                 bool updBusy = GetBool(_status, "updateInProgress");

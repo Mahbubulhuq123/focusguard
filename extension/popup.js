@@ -3,7 +3,6 @@
 const daemonPill = document.getElementById('daemon-pill');
 const stateLabel = document.getElementById('state-label');
 const stateDetail = document.getElementById('state-detail');
-const actionMsg = document.getElementById('action-msg');
 
 function reportBrowser() {
   let browser = 'chrome';
@@ -55,26 +54,13 @@ function render(resp) {
       : (rem || 'Blocking distracting sites & non-study YouTube');
   } else {
     stateLabel.textContent = 'Free Time';
-    stateDetail.textContent = s.shieldLocked ? 'Shield locked and standing by.' : 'Setup pending: lock shield in dashboard.';
+    stateDetail.textContent = s.shieldLocked ? 'Shield locked and standing by.' : 'Setup pending: activate shield in FocusGuard Desktop App.';
   }
 }
 
 async function refresh() {
   const resp = await chrome.runtime.sendMessage({ type: 'FG_GET_STATUS', force: true });
   render(resp);
-}
-
-for (const btn of document.querySelectorAll('[data-minutes]')) {
-  btn.addEventListener('click', async () => {
-    actionMsg.textContent = '';
-    const minutes = Number(btn.dataset.minutes);
-    const resp = await chrome.runtime.sendMessage({ type: 'FG_START_FOCUS', minutes });
-    if (!resp?.ok) {
-      actionMsg.textContent = resp?.error || 'Could not start focus session.';
-      return;
-    }
-    render({ daemonOnline: true, status: resp.status });
-  });
 }
 
 const scanBtn = document.getElementById('scan-subs-btn');
@@ -92,7 +78,7 @@ scanBtn.addEventListener('click', async () => {
       scanMsg.textContent = resp?.error || 'Could not scan subscriptions.';
     } else {
       scanMsg.className = 'msg msg-info';
-      scanMsg.textContent = `Saved ${resp.count} subscribed channels! Tell your assistant "done".`;
+      scanMsg.textContent = `Saved ${resp.count} channels! Click "Import YT Scan" in the FocusGuard Desktop App to whitelist educational channels.`;
     }
   } catch (err) {
     scanMsg.className = 'msg';
@@ -101,10 +87,6 @@ scanBtn.addEventListener('click', async () => {
     scanBtn.disabled = false;
     scanBtn.textContent = 'Scan My YT Subscriptions';
   }
-});
-
-document.getElementById('open-dashboard').addEventListener('click', async () => {
-  await chrome.tabs.create({ url: 'http://127.0.0.1:48291/' });
 });
 
 reportBrowser();

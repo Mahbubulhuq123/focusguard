@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createDefaultConfig, hashSecret, generateRecoveryCode, saveConfig } = require('../daemon/config');
 const { createServer } = require('../daemon/server');
-const { compareSemver, isAllowedReleaseDownloadUrl, checkGithubUpdate } = require('../daemon/enforcer');
+const { compareSemver, isAllowedReleaseDownloadUrl, checkGithubUpdate, BROWSER_POLICY_CONFIG } = require('../daemon/enforcer');
 
 test('daemon API enforces Master Password auth, heartbeat token, and safe public status', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-srv-test-'));
@@ -1351,6 +1351,65 @@ test('daemon auto-deletes expired one-time schedules on /api/status, rejects pas
     assert.equal(stPruned.schedules.some((s) => s.name === 'One-Time Quiz Prep'), false);
     assert.equal(stPruned.schedules.some((s) => s.name === 'Monthly Review'), true);
     assert.equal(stPruned.schedules.some((s) => s.id === 'weekday-study'), true);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('browser policies keep //extensions unlocked and POST /api/youtube/subscriptions/import-educational filters and whitelists without unlock', async () => {
+  for (const browserCfg of Object.values(BROWSER_POLICY_CONFIG)) {
+    assert.deepEqual(browserCfg.urlBlocklist, []);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-ytimport-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    recoveryHash: hashSecret(generateRecoveryCode()),
+    heartbeatToken,
+    uninstallProtectionEnabled: true
+  }), secretKey);
+
+  const app = createServer({ dataDir: tmpDir, port: 0, dryRun: true });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    // Before any scan exists -> HTTP 400 with helpful guidance
+    const emptyRes = await fetch(`${base}/api/youtube/subscriptions/import-educational`, { method: 'POST' });
+    assert.equal(emptyRes.status, 400);
+
+    // Save a mixed subscription scan (educational + distracting)
+    const saveRes = await fetch(`${base}/api/youtube/subscriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({
+        browser: 'brave',
+        channels: [
+          { id: 'UCYO_jab_esuFRV4b17AJtAw', handle: '@3blue1brown', name: '3Blue1Brown', description: 'Math lessons' },
+          { id: 'UCBwmMxybNva6P_5VmxjzwqA', handle: '@apnacollegeofficial', name: 'Apna College', description: 'Coding tutorials' },
+          { id: 'UC1111111111111111111111', handle: '@funnygamer', name: 'Funny Gaming Vlogs', description: 'PUBG pranks' }
+        ]
+      })
+    });
+    assert.equal(saveRes.status, 200);
+
+    // Import educational channels without requiring Settings unlock / OTP
+    const imp1 = await fetch(`${base}/api/youtube/subscriptions/import-educational`, { method: 'POST' });
+    assert.equal(imp1.status, 200);
+    const body1 = await imp1.json();
+    assert.equal(body1.totalScanned, 3);
+    assert.equal(body1.matchedEducational, 2);
+    assert.equal(body1.addedCount, 2);
+    assert.ok(body1.youtube.whitelistedChannels.some((c) => c.handle === '@3blue1brown'));
+    assert.ok(body1.youtube.whitelistedChannels.some((c) => c.handle === '@apnacollegeofficial'));
+    assert.equal(body1.youtube.whitelistedChannels.some((c) => c.handle === '@funnygamer'), false);
+
+    // Re-running import adds 0 duplicates
+    const imp2 = await (await fetch(`${base}/api/youtube/subscriptions/import-educational`, { method: 'POST' })).json();
+    assert.equal(imp2.addedCount, 0);
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

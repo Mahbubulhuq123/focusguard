@@ -99,7 +99,7 @@ foreach ($name in @('Brave', 'Edge', 'Chrome')) {
     $p = Get-ItemProperty -Path $policyMap[$name] -ErrorAction SilentlyContinue
     if ($p -and $p.DnsOverHttpsMode -eq 'off' -and $p.IncognitoModeAvailability -eq 1) {
         $hasBlocklist = Test-Path "$($policyMap[$name])\URLBlocklist"
-        $extState = if ($hasBlocklist) { 'extensions blocked' } else { 'extensions temporarily unlocked' }
+        $extState = if ($hasBlocklist) { 'legacy URLBlocklist present (will clear on next tick)' } else { '//extensions unlocked' }
         Write-Check 'OK' "HKLM Policy ($name)" "DoH=off, Incognito=disabled, $extState."
     } else {
         Write-Check 'WARN' "HKLM Policy ($name)" 'Shield policies not active.'
