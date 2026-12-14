@@ -2228,6 +2228,7 @@ namespace FocusGuardApp
                     string curVer = GetStr(res, "currentVersion", "");
                     string latestVer = GetStr(res, "latestVersion", curVer);
                     bool hasUpd = GetBool(res, "updateAvailable");
+                    bool pendingAsset = GetBool(res, "pendingAsset");
                     string dlUrl = GetStr(res, "downloadUrl", "");
                     SafeUi(delegate
                     {
@@ -2237,6 +2238,13 @@ namespace FocusGuardApp
                         {
                             _lblUpdateInfo.Text = string.Format("New update available: {0} (current v{1}). Click \"Update FocusGuard Now\" to install in-app.", latestVer, curVer);
                             ShowBanner(string.Format("Update available: {0}! Click Update FocusGuard Now (no OTP required).", latestVer), false);
+                        }
+                        else if (pendingAsset)
+                        {
+                            ShowBanner("", false);
+                            MessageBox.Show(this,
+                                string.Format("FocusGuard {0} is on GitHub, but no newer Windows ZIP is ready yet (either CI is still building or {0} is an Android-only release).\n\nIf you just published a Windows update, try again in ~2 minutes.", latestVer),
+                                "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
                         else
                         {
@@ -2291,7 +2299,7 @@ namespace FocusGuardApp
                             if (pendingAsset)
                             {
                                 MessageBox.Show(this,
-                                    string.Format("FocusGuard {0} is published on GitHub, but its Windows ZIP asset is still building or missing.\n\nPlease try again in ~2 minutes.", latestVer),
+                                    string.Format("FocusGuard {0} is on GitHub, but no newer Windows ZIP is ready yet (either CI is still building or {0} is an Android-only release).\n\nIf you just published a Windows update, try again in ~2 minutes.", latestVer),
                                     "FocusGuard Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                             }
                             else

@@ -264,9 +264,15 @@ function httpsRequestRaw(urlStr, method = 'GET', timeoutMs = 10_000) {
   });
 }
 
+function extractWindowsAssetVersion(assetName) {
+  const m = String(assetName || '').match(/^FocusGuard-Windows-v?(\d+\.\d+\.\d+)\.zip$/i);
+  return m ? `v${m[1]}` : '';
+}
+
 async function checkGithubUpdate(currentVersion, { repo = DEFAULT_GITHUB_REPO, requestFn = httpsRequestRaw } = {}) {
   const cleanRepo = String(repo || DEFAULT_GITHUB_REPO).trim();
   const releasePageUrl = `https://github.com/${cleanRepo}/releases/latest`;
+  let releaseTag = '';
   let latestVersion = '';
   let downloadUrl = '';
   let checkedFrom = 'github_api';
@@ -275,30 +281,52 @@ async function checkGithubUpdate(currentVersion, { repo = DEFAULT_GITHUB_REPO, r
     const res = await requestFn(`https://api.github.com/repos/${cleanRepo}/releases/latest`, 'GET', 10_000);
     if (res.status >= 200 && res.status < 300) {
       const parsed = JSON.parse(res.body || '{}');
-      latestVersion = String(parsed.tag_name || '').trim();
+      releaseTag = String(parsed.tag_name || '').trim();
       const assets = Array.isArray(parsed.assets) ? parsed.assets : [];
       const winAsset = assets.find((a) => /^FocusGuard-Windows-.*\.zip$/i.test(String(a && a.name ? a.name : '')));
       if (winAsset && winAsset.browser_download_url && isAllowedReleaseDownloadUrl(winAsset.browser_download_url, cleanRepo)) {
         downloadUrl = String(winAsset.browser_download_url);
+        latestVersion = extractWindowsAssetVersion(winAsset.name) || releaseTag;
+      } else {
+        latestVersion = releaseTag;
       }
     }
   } catch {
     // Fall back to redirect-based release tag lookup below
   }
 
-  if (!latestVersion) {
+  if (!releaseTag) {
     checkedFrom = 'github_redirect';
     const headRes = await requestFn(releasePageUrl, 'HEAD', 10_000);
     const loc = String((headRes.headers && headRes.headers.location) || '');
     const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
     if (m && m[1]) {
-      latestVersion = decodeURIComponent(m[1]).trim();
-      const candidate = `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(latestVersion)}/FocusGuard-Windows-${encodeURIComponent(latestVersion)}.zip`;
+      releaseTag = decodeURIComponent(m[1]).trim();
+      latestVersion = releaseTag;
+      const candidate = `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(releaseTag)}/FocusGuard-Windows-${encodeURIComponent(releaseTag)}.zip`;
       if (isAllowedReleaseDownloadUrl(candidate, cleanRepo)) {
         try {
           const assetHead = await requestFn(candidate, 'HEAD', 10_000);
           if (assetHead && assetHead.status >= 200 && assetHead.status < 400) {
             downloadUrl = candidate;
+          }
+        } catch {
+          // Try expanded_assets HTML fallback below
+        }
+      }
+      if (!downloadUrl) {
+        try {
+          const expUrl = `https://github.com/${cleanRepo}/releases/expanded_assets/${encodeURIComponent(releaseTag)}`;
+          const expRes = await requestFn(expUrl, 'GET', 10_000);
+          if (expRes && expRes.status >= 200 && expRes.status < 300 && expRes.body) {
+            const matchZip = String(expRes.body).match(/FocusGuard-Windows-v?(\d+\.\d+\.\d+)\.zip/i);
+            if (matchZip) {
+              const cand = `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(releaseTag)}/${encodeURIComponent(matchZip[0])}`;
+              if (isAllowedReleaseDownloadUrl(cand, cleanRepo)) {
+                downloadUrl = cand;
+                latestVersion = `v${matchZip[1]}`;
+              }
+            }
           }
         } catch {
           // Asset does not exist or could not be verified

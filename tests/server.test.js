@@ -905,6 +905,74 @@ test('GitHub update helpers validate release URLs, compare semver, and fall back
   assert.equal(missingAssetRes.assetReady, false);
   assert.equal(missingAssetRes.downloadUrl, '');
   assert.equal(missingAssetRes.latestVersion, 'v1.2.0');
+
+  // Android-only release tag (v1.4.3) carrying an older Windows ZIP (FocusGuard-Windows-v1.4.2.zip):
+  // Windows v1.4.2 must stay up-to-date (no infinite reinstall loop), while Windows v1.4.0 upgrades to v1.4.2.
+  const androidOnlyApiMock = async (url, method) => {
+    if (method === 'GET' && url.includes('api.github.com')) {
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          tag_name: 'v1.4.3',
+          assets: [
+            {
+              name: 'FocusGuard-Android-v1.4.3-universal.apk',
+              browser_download_url: 'https://github.com/Mahbubulhuq123/focusguard/releases/download/v1.4.3/FocusGuard-Android-v1.4.3-universal.apk'
+            },
+            {
+              name: 'FocusGuard-Windows-v1.4.2.zip',
+              browser_download_url: 'https://github.com/Mahbubulhuq123/focusguard/releases/download/v1.4.3/FocusGuard-Windows-v1.4.2.zip'
+            }
+          ]
+        })
+      };
+    }
+    return { status: 404, headers: {}, body: '' };
+  };
+  const sameWinRes = await checkGithubUpdate('1.4.2', { requestFn: androidOnlyApiMock });
+  assert.equal(sameWinRes.updateAvailable, false);
+  assert.equal(sameWinRes.assetReady, true);
+  assert.equal(sameWinRes.latestVersion, 'v1.4.2');
+
+  const olderWinRes = await checkGithubUpdate('1.4.0', { requestFn: androidOnlyApiMock });
+  assert.equal(olderWinRes.updateAvailable, true);
+  assert.equal(olderWinRes.assetReady, true);
+  assert.equal(olderWinRes.latestVersion, 'v1.4.2');
+  assert.match(olderWinRes.downloadUrl, /FocusGuard-Windows-v1\.4\.2\.zip$/);
+
+  // Rate-limited API (403) on Android-only tag v1.4.3 falls back to expanded_assets HTML to discover FocusGuard-Windows-v1.4.2.zip
+  const androidOnlyRedirectMock = async (url, method) => {
+    if (url.includes('api.github.com')) return { status: 403, headers: {}, body: '{"message":"rate limit"}' };
+    if (method === 'HEAD' && url.endsWith('/releases/latest')) {
+      return {
+        status: 302,
+        headers: { location: 'https://github.com/Mahbubulhuq123/focusguard/releases/tag/v1.4.3' },
+        body: ''
+      };
+    }
+    if (method === 'HEAD' && url.includes('FocusGuard-Windows-v1.4.3.zip')) {
+      return { status: 404, headers: {}, body: '' };
+    }
+    if (method === 'GET' && url.includes('/releases/expanded_assets/v1.4.3')) {
+      return {
+        status: 200,
+        headers: {},
+        body: '<a href="/Mahbubulhuq123/focusguard/releases/download/v1.4.3/FocusGuard-Windows-v1.4.2.zip">FocusGuard-Windows-v1.4.2.zip</a>'
+      };
+    }
+    return { status: 404, headers: {}, body: '' };
+  };
+  const sameRedirectRes = await checkGithubUpdate('1.4.2', { requestFn: androidOnlyRedirectMock });
+  assert.equal(sameRedirectRes.updateAvailable, false);
+  assert.equal(sameRedirectRes.assetReady, true);
+  assert.equal(sameRedirectRes.latestVersion, 'v1.4.2');
+
+  const olderRedirectRes = await checkGithubUpdate('1.4.0', { requestFn: androidOnlyRedirectMock });
+  assert.equal(olderRedirectRes.updateAvailable, true);
+  assert.equal(olderRedirectRes.assetReady, true);
+  assert.equal(olderRedirectRes.latestVersion, 'v1.4.2');
+  assert.match(olderRedirectRes.downloadUrl, /FocusGuard-Windows-v1\.4\.2\.zip$/);
 });
 
 test('GET /api/maintenance/check-update reports up-to-date vs newer GitHub release cleanly', async () => {
