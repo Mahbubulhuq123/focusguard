@@ -19,9 +19,18 @@ data class UpdateInfo(
 
 object UpdateChecker {
 
-    const val CURRENT_APP_VERSION = "1.4.3"
+    const val CURRENT_APP_VERSION = "1.4.5"
     const val DEFAULT_GITHUB_REPO = "Mahbubulhuq123/focusguard"
     private const val TIMEOUT_MS = 12_000
+    private val ANDROID_APK_VERSION_RE = Regex(
+        "FocusGuard-Android-v?(\\d+\\.\\d+\\.\\d+)(?:-[A-Za-z0-9._-]+)?\\.apk",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun extractAndroidAssetVersion(assetName: String): String {
+        val m = ANDROID_APK_VERSION_RE.find(assetName.trim()) ?: return ""
+        return "v${m.groupValues[1]}"
+    }
 
     fun compareSemver(a: String, b: String): Int {
         val pa = a.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
@@ -59,6 +68,7 @@ object UpdateChecker {
         val releasePageUrl = "https://github.com/$cleanRepo/releases/latest"
         val apiUrl = apiUrlOverride ?: "https://api.github.com/repos/$cleanRepo/releases/latest"
 
+        var releaseTag = ""
         var latestVersion = ""
         var downloadUrl = ""
 
@@ -74,7 +84,7 @@ object UpdateChecker {
                 if (conn.responseCode in 200..299) {
                     val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
                     val json = JSONObject(body)
-                    latestVersion = json.optString("tag_name", "").trim()
+                    releaseTag = json.optString("tag_name", "").trim()
                     val assets = json.optJSONArray("assets")
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
@@ -83,9 +93,13 @@ object UpdateChecker {
                             val url = asset.optString("browser_download_url", "")
                             if (name.endsWith(".apk", ignoreCase = true) && isAllowedDownloadUrl(url, cleanRepo)) {
                                 downloadUrl = url
+                                latestVersion = extractAndroidAssetVersion(name).ifEmpty { releaseTag }
                                 break
                             }
                         }
+                    }
+                    if (latestVersion.isEmpty()) {
+                        latestVersion = releaseTag
                     }
                 }
             } finally {
@@ -93,8 +107,8 @@ object UpdateChecker {
             }
         }
 
-        // Fallback via HEAD /releases/latest redirect when GitHub API rate-limits unauthenticated calls
-        if (latestVersion.isEmpty() && apiUrlOverride == null) {
+        // Fallback via HEAD /releases/latest redirect + public expanded_assets HTML when GitHub API rate-limits
+        if (releaseTag.isEmpty() && apiUrlOverride == null) {
             runCatching {
                 val conn = (URL(releasePageUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "HEAD"
@@ -107,20 +121,72 @@ object UpdateChecker {
                     val loc = conn.getHeaderField("Location") ?: ""
                     val match = Regex("/releases/tag/([^/?#]+)", RegexOption.IGNORE_CASE).find(loc)
                     if (match != null) {
-                        latestVersion = match.groupValues[1].trim()
-                        val candidate = "https://github.com/$cleanRepo/releases/download/$latestVersion/FocusGuard-Android-$latestVersion-universal.apk"
-                        if (isAllowedDownloadUrl(candidate, cleanRepo)) {
-                            downloadUrl = candidate
-                        }
+                        releaseTag = match.groupValues[1].trim()
                     }
                 } finally {
                     conn.disconnect()
                 }
             }
+
+            if (releaseTag.isNotEmpty()) {
+                runCatching {
+                    val expUrl = "https://github.com/$cleanRepo/releases/expanded_assets/$releaseTag"
+                    val expConn = (URL(expUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = TIMEOUT_MS
+                        readTimeout = TIMEOUT_MS
+                        setRequestProperty("User-Agent", "FocusGuard-Android/$currentVersion")
+                    }
+                    try {
+                        if (expConn.responseCode in 200..299) {
+                            val html = BufferedReader(InputStreamReader(expConn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                            val mApk = ANDROID_APK_VERSION_RE.find(html)
+                            if (mApk != null) {
+                                val apkName = mApk.value
+                                val candidate = "https://github.com/$cleanRepo/releases/download/$releaseTag/$apkName"
+                                if (isAllowedDownloadUrl(candidate, cleanRepo)) {
+                                    downloadUrl = candidate
+                                    latestVersion = "v${mApk.groupValues[1]}"
+                                }
+                            }
+                        }
+                    } finally {
+                        expConn.disconnect()
+                    }
+                }
+
+                if (downloadUrl.isEmpty()) {
+                    val candidate = "https://github.com/$cleanRepo/releases/download/$releaseTag/FocusGuard-Android-$releaseTag-universal.apk"
+                    if (isAllowedDownloadUrl(candidate, cleanRepo)) {
+                        runCatching {
+                            val headConn = (URL(candidate).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "HEAD"
+                                instanceFollowRedirects = false
+                                connectTimeout = TIMEOUT_MS
+                                readTimeout = TIMEOUT_MS
+                                setRequestProperty("User-Agent", "FocusGuard-Android/$currentVersion")
+                            }
+                            try {
+                                if (headConn.responseCode in 200..399) {
+                                    downloadUrl = candidate
+                                    latestVersion = releaseTag
+                                }
+                            } finally {
+                                headConn.disconnect()
+                            }
+                        }
+                    }
+                }
+                if (latestVersion.isEmpty()) {
+                    latestVersion = releaseTag
+                }
+            }
         }
 
         val resolvedLatest = latestVersion.ifEmpty { currentVersion }
-        val updateAvailable = latestVersion.isNotEmpty() && compareSemver(latestVersion, currentVersion) > 0
+        val updateAvailable = latestVersion.isNotEmpty() &&
+            downloadUrl.isNotEmpty() &&
+            compareSemver(latestVersion, currentVersion) > 0
         return UpdateInfo(
             currentVersion = currentVersion,
             latestVersion = resolvedLatest,

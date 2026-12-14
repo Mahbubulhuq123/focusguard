@@ -16,9 +16,9 @@ class UpdateCheckerTest {
 
     @Test
     fun semverComparisonAndDownloadUrlAllowlistWork() {
-        assertEquals(1, UpdateChecker.compareSemver("v1.5.0", "1.4.3"))
-        assertEquals(0, UpdateChecker.compareSemver("v1.4.3", "1.4.3"))
-        assertEquals(-1, UpdateChecker.compareSemver("1.4.2", "1.4.3"))
+        assertEquals(1, UpdateChecker.compareSemver("v1.5.0", "1.4.5"))
+        assertEquals(0, UpdateChecker.compareSemver("v1.4.5", "1.4.5"))
+        assertEquals(-1, UpdateChecker.compareSemver("1.4.4", "1.4.5"))
 
         assertTrue(UpdateChecker.isAllowedDownloadUrl("https://github.com/Mahbubulhuq123/focusguard/releases/download/v1.2.0/FocusGuard-Android-v1.2.0-universal.apk"))
         assertTrue(UpdateChecker.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/apk"))
@@ -47,6 +47,14 @@ class UpdateCheckerTest {
                         val json = """{"tag_name":"v1.2.0","assets":[{"name":"FocusGuard-Android-v1.2.0-universal.apk","browser_download_url":"$base/app.apk"}]}""".toByteArray(Charsets.UTF_8)
                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
                         out.write(json)
+                    } else if (path == "/win-only") {
+                        val json = """{"tag_name":"v1.4.4","assets":[{"name":"FocusGuard-Windows-v1.4.4.zip","browser_download_url":"$base/win.zip"},{"name":"FocusGuard-Android-v1.4.3-universal.apk","browser_download_url":"$base/app.apk"}]}""".toByteArray(Charsets.UTF_8)
+                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.write(json)
+                    } else if (path == "/no-apk") {
+                        val json = """{"tag_name":"v1.5.0","assets":[{"name":"FocusGuard-Windows-v1.5.0.zip","browser_download_url":"$base/win.zip"}]}""".toByteArray(Charsets.UTF_8)
+                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.write(json)
                     } else if (path == "/app.apk") {
                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: ${payloadBytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                         out.write(payloadBytes)
@@ -70,6 +78,30 @@ class UpdateCheckerTest {
             UpdateChecker.downloadApk(info.downloadUrl, tmpFile) { pct -> lastPct = pct }
             assertEquals(100, lastPct)
             assertEquals("FAKE_APK_BINARY_CONTENT", tmpFile.readText(Charsets.UTF_8))
+
+            // Windows-only release tag (v1.4.4 carrying FocusGuard-Android-v1.4.3-universal.apk):
+            // Android v1.4.3 must stay up-to-date (no reinstall loop), while Android v1.4.1 updates to v1.4.3.
+            val sameAndroid = UpdateChecker.checkLatestRelease(
+                currentVersion = "1.4.3",
+                apiUrlOverride = "$base/win-only"
+            )
+            assertFalse(sameAndroid.updateAvailable)
+            assertEquals("v1.4.3", sameAndroid.latestVersion)
+
+            val olderAndroid = UpdateChecker.checkLatestRelease(
+                currentVersion = "1.4.1",
+                apiUrlOverride = "$base/win-only"
+            )
+            assertTrue(olderAndroid.updateAvailable)
+            assertEquals("v1.4.3", olderAndroid.latestVersion)
+            assertEquals("$base/app.apk", olderAndroid.downloadUrl)
+
+            // Release tag without an APK asset attached yet must not claim updateAvailable
+            val noApk = UpdateChecker.checkLatestRelease(
+                currentVersion = "1.4.3",
+                apiUrlOverride = "$base/no-apk"
+            )
+            assertFalse(noApk.updateAvailable)
         } finally {
             tmpFile.delete()
             server.close()
