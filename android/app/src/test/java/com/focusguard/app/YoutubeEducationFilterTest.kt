@@ -99,6 +99,15 @@ class YoutubeEducationFilterTest {
 
         // Expires after 5 minutes
         assertFalse(YoutubeScanSession.isActive(t0 + 6 * 60_000L))
+
+        // Matches official YouTube, patched ReVanced/RVX, and custom pinned package
+        YoutubeScanSession.start(targetPkg = "org.custom.patchedtube", nowMs = t0)
+        assertTrue(YoutubeScanSession.matchesPackage("org.custom.patchedtube"))
+        assertTrue(YoutubeScanSession.matchesPackage("com.google.android.youtube"))
+        assertTrue(YoutubeScanSession.matchesPackage("app.revanced.android.youtube"))
+        assertTrue(YoutubeScanSession.matchesPackage("app.rvx.android.youtube"))
+        assertFalse(YoutubeScanSession.matchesPackage("com.instagram.android"))
+
         YoutubeScanSession.clear()
         assertTrue(YoutubeScanSession.capturedChannels.value.isEmpty())
     }

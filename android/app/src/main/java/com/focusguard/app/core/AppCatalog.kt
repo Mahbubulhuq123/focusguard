@@ -2,6 +2,8 @@ package com.focusguard.app.core
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import com.focusguard.app.service.FocusAccessibilityService
 import java.util.Locale
 
 data class InstalledApp(
@@ -12,6 +14,72 @@ data class InstalledApp(
 object AppCatalog {
 
     private const val SELF_PACKAGE = "com.focusguard.app"
+
+    val KNOWN_YOUTUBE_PACKAGES = setOf(
+        "com.google.android.youtube",
+        "app.revanced.android.youtube",
+        "app.rvx.android.youtube",
+        "com.vanced.android.youtube",
+        "app.morphe.android.youtube",
+        "com.mgoogle.android.youtube",
+        "com.google.android.youtube.revanced",
+        "com.revanced.android.youtube"
+    )
+
+    private val EXCLUDED_YT_SUBAPPS = listOf(
+        "music", "kids", "studio", "tv", "creator", "gaming", "manager", "microg", "gmscore"
+    )
+
+    fun isYoutubeApp(packageName: String, label: String = ""): Boolean {
+        val pkg = packageName.trim().lowercase(Locale.US)
+        if (pkg.isEmpty() || pkg == SELF_PACKAGE) return false
+        if (pkg in KNOWN_YOUTUBE_PACKAGES) return true
+        val lbl = label.trim().lowercase(Locale.US)
+        val looksLikeYt = pkg.contains("youtube") || pkg.contains("revanced") || pkg.contains("rvx") ||
+            lbl.contains("youtube") || lbl.contains("revanced") || lbl.contains("rvx")
+        if (!looksLikeYt) return false
+        val combined = "$pkg $lbl"
+        return EXCLUDED_YT_SUBAPPS.none { combined.contains(it) }
+    }
+
+    fun detectYoutubeApps(apps: List<InstalledApp>): List<InstalledApp> {
+        return apps
+            .filter { isYoutubeApp(it.packageName, it.label) }
+            .sortedWith(
+                compareBy<InstalledApp>(
+                    {
+                        when (it.packageName.lowercase(Locale.US)) {
+                            "com.google.android.youtube" -> 0
+                            in KNOWN_YOUTUBE_PACKAGES -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.label.lowercase(Locale.US) }
+                )
+            )
+    }
+
+    fun loadEnabledYoutubeApps(context: Context): List<InstalledApp> {
+        val launchable = loadLaunchableApps(context)
+        val detected = LinkedHashMap<String, InstalledApp>()
+        for (app in detectYoutubeApps(launchable)) {
+            detected[app.packageName] = app
+        }
+        // Also discover any custom-named YouTube client registered to handle youtube.com links
+        val pm = context.packageManager
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/feed/channels"))
+        val handlers = runCatching { pm.queryIntentActivities(viewIntent, 0) }.getOrDefault(emptyList())
+        for (ri in handlers) {
+            val pkg = ri.activityInfo?.packageName?.trim() ?: continue
+            if (pkg.isEmpty() || pkg == context.packageName || pkg == SELF_PACKAGE) continue
+            if (pkg in FocusAccessibilityService.BROWSER_PACKAGES || detected.containsKey(pkg)) continue
+            val label = runCatching { ri.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty()
+            val combined = "${pkg.lowercase(Locale.US)} ${label.lowercase(Locale.US)}"
+            if (EXCLUDED_YT_SUBAPPS.any { combined.contains(it) }) continue
+            detected[pkg] = InstalledApp(label.ifEmpty { pkg }, pkg)
+        }
+        return detected.values.toList()
+    }
 
     fun loadLaunchableApps(context: Context): List<InstalledApp> {
         val pm = context.packageManager

@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.focusguard.app.core.AppCatalog
+import com.focusguard.app.core.InstalledApp
 import com.focusguard.app.core.ScannedChannel
 import com.focusguard.app.core.YoutubeEducationFilter
 import com.focusguard.app.core.YoutubeScanSession
@@ -64,7 +67,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private const val YOUTUBE_PKG = "com.google.android.youtube"
 private const val YOUTUBE_SUBS_URL = "https://www.youtube.com/feed/channels"
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,6 +97,18 @@ fun YoutubeScanDialog(
     var errorMsg by remember { mutableStateOf("") }
     var filterText by remember { mutableStateOf("") }
     var showOnlyEdu by remember { mutableStateOf(false) }
+    var ytApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var allApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var selectedYtApp by remember { mutableStateOf<InstalledApp?>(null) }
+    var showCustomAppPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val loadedYt = withContext(Dispatchers.IO) { AppCatalog.loadEnabledYoutubeApps(context) }
+        ytApps = loadedYt
+        if (selectedYtApp == null) {
+            selectedYtApp = loadedYt.firstOrNull()
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -193,19 +207,47 @@ fun YoutubeScanDialog(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    "1. Scan from Official YouTube App (No Sign-In Needed)",
+                                    "1. Scan from YouTube App (Official or Patched — No Login)",
                                     color = FgText,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    "Uses your already signed-in YouTube app — no Google password or WebView login required:\n" +
-                                        "• Tap \"Open YouTube App & Start Scan\" below.\n" +
-                                        "• In YouTube, open Subscriptions → All (if not opened automatically) and scroll slowly through your channels.\n" +
+                                    "Works with both official YouTube and patched/modded YouTube (ReVanced, RVX, Vanced, etc.) — no Google sign-in required:\n" +
+                                        "• Tap Start Scan below to open your YouTube app.\n" +
+                                        "• Open Subscriptions → All and scroll slowly through your channels.\n" +
                                         "• Switch back to FocusGuard and tap \"Finish & Auto-Filter\".",
                                     color = FgMuted,
                                     fontSize = 12.sp
                                 )
+
+                                if (ytApps.size > 1) {
+                                    Text("Select YouTube App:", color = FgMuted, fontSize = 11.sp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        ytApps.forEach { app ->
+                                            FilterChip(
+                                                selected = selectedYtApp?.packageName == app.packageName,
+                                                onClick = { selectedYtApp = app },
+                                                label = { Text(app.label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                } else if (selectedYtApp != null) {
+                                    Text(
+                                        "Detected: ${selectedYtApp!!.label} (${selectedYtApp!!.packageName})",
+                                        color = FgTeal,
+                                        fontSize = 11.sp
+                                    )
+                                } else {
+                                    Text(
+                                        "No standard YouTube app auto-detected. You can start scan and open your YouTube app manually, or pick it below.",
+                                        color = FgAmber,
+                                        fontSize = 11.sp
+                                    )
+                                }
 
                                 if (!accOk) {
                                     Text(
@@ -249,37 +291,82 @@ fun YoutubeScanDialog(
                                     }
                                 }
 
+                                val activeApp = selectedYtApp
                                 Button(
                                     enabled = accOk,
                                     onClick = {
                                         errorMsg = ""
-                                        YoutubeScanSession.start()
-                                        val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse(YOUTUBE_SUBS_URL)).apply {
-                                            setPackage(YOUTUBE_PKG)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        val launched = runCatching {
-                                            context.startActivity(deepLink)
-                                            true
-                                        }.getOrDefault(false)
-                                        if (!launched) {
-                                            val fallback = context.packageManager.getLaunchIntentForPackage(YOUTUBE_PKG)
-                                            if (fallback != null) {
-                                                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                context.startActivity(fallback)
-                                            } else {
-                                                YoutubeScanSession.stop()
-                                                errorMsg = "YouTube app not found on this phone. Use Import JSON / CSV below."
+                                        if (activeApp != null) {
+                                            YoutubeScanSession.start(targetPkg = activeApp.packageName)
+                                            val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse(YOUTUBE_SUBS_URL)).apply {
+                                                setPackage(activeApp.packageName)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                             }
+                                            val launched = runCatching {
+                                                context.startActivity(deepLink)
+                                                true
+                                            }.getOrDefault(false)
+                                            if (!launched) {
+                                                val fallback = context.packageManager.getLaunchIntentForPackage(activeApp.packageName)
+                                                if (fallback != null) {
+                                                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    context.startActivity(fallback)
+                                                } else {
+                                                    errorMsg = "Could not launch ${activeApp.label}. Open it manually while Scan is active."
+                                                }
+                                            }
+                                        } else {
+                                            YoutubeScanSession.start(targetPkg = "")
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        if (isScanning) "Re-Open YouTube App (Keep Scanning)" else "Open YouTube App & Start Scan",
+                                        when {
+                                            activeApp != null && isScanning -> "Re-Open ${activeApp.label} (Keep Scanning)"
+                                            activeApp != null -> "Open ${activeApp.label} & Start Scan"
+                                            isScanning -> "Scan Active — Open Your YouTube App Now"
+                                            else -> "Start Scan (Then Open Your YouTube App)"
+                                        },
                                         fontWeight = FontWeight.SemiBold
                                     )
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        showCustomAppPicker = !showCustomAppPicker
+                                        if (showCustomAppPicker && allApps.isEmpty()) {
+                                            scope.launch {
+                                                allApps = withContext(Dispatchers.IO) {
+                                                    AppCatalog.loadLaunchableApps(context)
+                                                }
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (showCustomAppPicker) "Hide Custom App Picker" else "Using a different modded YouTube? Pick App",
+                                        color = FgTeal,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (showCustomAppPicker && allApps.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        allApps.take(40).forEach { app ->
+                                            FilterChip(
+                                                selected = selectedYtApp?.packageName == app.packageName,
+                                                onClick = {
+                                                    selectedYtApp = app
+                                                    showCustomAppPicker = false
+                                                },
+                                                label = { Text(app.label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
                                 }
 
                                 if (capturedNames.isNotEmpty()) {
@@ -292,7 +379,7 @@ fun YoutubeScanDialog(
                                                     compareByDescending<ScannedChannel> { it.isEducational }
                                                         .thenBy { it.name.lowercase(Locale.US) }
                                                 )
-                                            sourceLabel = "Official YouTube App Scan"
+                                            sourceLabel = activeApp?.label?.let { "$it Scan" } ?: "YouTube App Scan"
                                             scannedChannels = classified
                                             selectedKeys = classified.filter { it.isEducational }.map { channelKey(it) }.toSet()
                                         },

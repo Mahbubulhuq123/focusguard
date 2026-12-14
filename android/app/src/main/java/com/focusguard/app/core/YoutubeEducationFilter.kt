@@ -33,6 +33,8 @@ object YoutubeScanSession {
 
     private val lock = Any()
     private var expiresAtMs: Long = 0L
+    @Volatile
+    private var targetPackage: String = ""
     private val capturedOrdered = mutableListOf<String>()
     private val capturedLower = hashSetOf<String>()
 
@@ -43,13 +45,26 @@ object YoutubeScanSession {
     val capturedChannels: StateFlow<List<String>> = _capturedChannels.asStateFlow()
 
     fun start(nowMs: Long = System.currentTimeMillis()) {
+        start("", nowMs)
+    }
+
+    fun start(targetPkg: String, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
             capturedOrdered.clear()
             capturedLower.clear()
+            targetPackage = targetPkg.trim()
             expiresAtMs = nowMs + SESSION_TTL_MS
             _capturedChannels.value = emptyList()
             _isScanning.value = true
         }
+    }
+
+    fun matchesPackage(pkg: String): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return false
+        val target = targetPackage
+        if (target.isNotEmpty() && clean.equals(target, ignoreCase = true)) return true
+        return AppCatalog.isYoutubeApp(clean)
     }
 
     fun stop() {
@@ -63,6 +78,7 @@ object YoutubeScanSession {
         synchronized(lock) {
             capturedOrdered.clear()
             capturedLower.clear()
+            targetPackage = ""
             expiresAtMs = 0L
             _capturedChannels.value = emptyList()
             _isScanning.value = false

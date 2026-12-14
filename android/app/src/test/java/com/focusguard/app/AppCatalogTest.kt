@@ -64,4 +64,34 @@ class AppCatalogTest {
         assertEquals("com.example.customapp", AppCatalog.resolveInputToPackage("com.example.customapp", sampleApps))
         assertNull(AppCatalog.resolveInputToPackage("nonexistentappxyz", sampleApps))
     }
+
+    @Test
+    fun detectYoutubeAppsSupportsOfficialAndPatchedAndExcludesSubApps() {
+        val mixed = listOf(
+            InstalledApp("YouTube Music", "com.google.android.apps.youtube.music"),
+            InstalledApp("YouTube Kids", "com.google.android.apps.youtube.kids"),
+            InstalledApp("YouTube Studio", "com.google.android.apps.youtube.creator"),
+            InstalledApp("ReVanced Manager", "app.revanced.manager.flutter"),
+            InstalledApp("YouTube ReVanced", "app.revanced.android.youtube"),
+            InstalledApp("YouTube", "com.google.android.youtube"),
+            InstalledApp("RVX Extended", "app.rvx.android.youtube"),
+            InstalledApp("Custom Mod YouTube", "org.custom.myyoutube"),
+            InstalledApp("Instagram", "com.instagram.android")
+        )
+        val detected = AppCatalog.detectYoutubeApps(mixed)
+        assertEquals(
+            listOf(
+                "com.google.android.youtube",
+                "app.rvx.android.youtube",
+                "app.revanced.android.youtube",
+                "org.custom.myyoutube"
+            ),
+            detected.map { it.packageName }
+        )
+
+        // When official YouTube is disabled/absent, patched clients are still detected
+        val patchedOnly = AppCatalog.detectYoutubeApps(mixed.filterNot { it.packageName == "com.google.android.youtube" })
+        assertEquals("app.rvx.android.youtube", patchedOnly.first().packageName)
+        assertTrue(patchedOnly.any { it.packageName == "app.revanced.android.youtube" })
+    }
 }

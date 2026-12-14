@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.focusguard.app.core.AccessibilityNodeSnapshot
+import com.focusguard.app.core.AppCatalog
 import com.focusguard.app.core.DomainAndYoutubeMatcher
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.YoutubeDecision
@@ -46,10 +47,12 @@ class FocusAccessibilityService : AccessibilityService() {
             "search_box_text"
         )
 
-        private const val YOUTUBE_PKG = "com.google.android.youtube"
         private const val THROTTLE_MS = 350L
         private const val ALERT_COOLDOWN_MS = 120_000L
     }
+
+    private fun isYoutubeClientPackage(pkg: String): Boolean =
+        AppCatalog.isYoutubeApp(pkg) || YoutubeScanSession.matchesPackage(pkg)
 
     private var lastCheckMs = 0L
     private var lastTamperAlertMs = 0L
@@ -62,7 +65,8 @@ class FocusAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val now = System.currentTimeMillis()
-        val scanningYt = pkg == YOUTUBE_PKG && YoutubeScanSession.isActive(now)
+        val isYtApp = isYoutubeClientPackage(pkg)
+        val scanningYt = isYtApp && YoutubeScanSession.isActive(now)
         val throttle = if (scanningYt) 200L else THROTTLE_MS
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && now - lastCheckMs < throttle) {
             return
@@ -155,8 +159,8 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2c. YouTube Educational-Only Mode (Shorts & Non-Whitelisted Channels)
-        if (pkg == YOUTUBE_PKG && config.youtube.enabled) {
+        // 2c. YouTube Educational-Only Mode (Official & Patched/Modded YouTube: Shorts & Non-Whitelisted Channels)
+        if (isYtApp && config.youtube.enabled) {
             val root = rootInActiveWindow ?: return
             val texts = mutableListOf<String>()
             val viewIds = mutableListOf<String>()
