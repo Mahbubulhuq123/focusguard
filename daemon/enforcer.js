@@ -9,6 +9,7 @@ const { domainMatchesList } = require('./usage');
 
 const DEFAULT_HOSTS_PATH = 'C:\\Windows\\System32\\drivers\\etc\\hosts';
 const HEARTBEAT_TIMEOUT_MS = 45_000;
+const EXTENSION_ID_RE = /^[a-p]{32}$/i;
 const DEFAULT_GITHUB_REPO = String(process.env.FOCUSGUARD_GITHUB_REPO || 'Mahbubulhuq123/focusguard').trim();
 
 const BROWSER_PROCESSES = {
@@ -471,8 +472,16 @@ function performSelfUpdate(dataDir, { dryRun = false, mode = 'auto', downloadUrl
   };
 }
 
+function writeGracefulExitFlag(dataDir) {
+  try {
+    fs.writeFileSync(path.join(dataDir, 'graceful-exit.flag'), String(Date.now()), 'utf8');
+  } catch { /* ignore */ }
+}
+
 function prepareUpdate(dataDir, { dryRun = false } = {}) {
   if (dryRun) return { prepared: true, dryRun: true };
+  // Signal FocusGuardApp + watchdog to release deny DACLs and exit cleanly before service stops.
+  writeGracefulExitFlag(dataDir);
   // Pause watchdog so it does not restart the service mid-update, then unlock ACLs & stop service.
   runSilent('schtasks.exe', ['/Change', '/TN', 'FocusGuardWatchdog', '/DISABLE']);
   restoreAclsAndService(dataDir);
@@ -489,6 +498,7 @@ function prepareUpdate(dataDir, { dryRun = false } = {}) {
 
 function performUninstall(dataDir, { dryRun = false, hostsPath = DEFAULT_HOSTS_PATH } = {}) {
   if (dryRun) return { scheduled: true, dryRun: true };
+  writeGracefulExitFlag(dataDir);
   syncHostsFile([], hostsPath);
   clearBrowserPolicies();
   runSilent('schtasks.exe', ['/Delete', '/TN', 'FocusGuardWatchdog', '/F']);
@@ -528,9 +538,47 @@ class Enforcer {
     this.nowFn = nowFn;
     this.heartbeats = { brave: 0, edge: 0, chrome: 0 };
     this.browserActivity = { brave: null, edge: null, chrome: null };
+    this.extensionIds = this._loadExtensionIds();
     this.runningBrowsers = [];
     this.missingHeartbeatBrowsers = [];
     this.lastPolicyKey = '';
+  }
+
+  _loadExtensionIds() {
+    const out = { brave: '', edge: '', chrome: '' };
+    if (!this.dataDir) return out;
+    try {
+      const p = path.join(this.dataDir, 'extension-ids.json');
+      if (!fs.existsSync(p)) return out;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        for (const b of ['brave', 'edge', 'chrome']) {
+          const id = String(parsed[b] || '').trim().toLowerCase();
+          if (EXTENSION_ID_RE.test(id)) out[b] = id;
+        }
+      }
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  _saveExtensionIds() {
+    if (!this.dataDir) return;
+    try {
+      if (!fs.existsSync(this.dataDir)) return;
+      const p = path.join(this.dataDir, 'extension-ids.json');
+      const tmp = `${p}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.extensionIds, null, 2), 'utf8');
+      fs.renameSync(tmp, p);
+    } catch { /* ignore */ }
+  }
+
+  getExtensionIds() {
+    const seen = new Set();
+    for (const b of ['brave', 'edge', 'chrome']) {
+      const id = String(this.extensionIds[b] || '').trim().toLowerCase();
+      if (EXTENSION_ID_RE.test(id)) seen.add(id);
+    }
+    return [...seen].sort();
   }
 
   recordHeartbeat(browser, meta = {}) {
@@ -543,6 +591,11 @@ class Enforcer {
         activeDomain: String(meta.activeDomain || '').trim().toLowerCase().slice(0, 253),
         focused: meta.browserFocused !== false
       };
+      const extId = String(meta.extensionId || '').trim().toLowerCase();
+      if (EXTENSION_ID_RE.test(extId) && this.extensionIds[b] !== extId) {
+        this.extensionIds[b] = extId;
+        this._saveExtensionIds();
+      }
     }
   }
 

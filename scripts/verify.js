@@ -108,6 +108,7 @@ run(
   ],
   'csc.exe FocusGuardService.cs'
 );
+const WPF_DIR = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF';
 run(
   CSC_EXE,
   [
@@ -117,10 +118,15 @@ run(
     '/r:System.Windows.Forms.dll',
     '/r:System.Drawing.dll',
     '/r:System.Web.Extensions.dll',
+    `/r:${path.join(WPF_DIR, 'UIAutomationClient.dll')}`,
+    `/r:${path.join(WPF_DIR, 'UIAutomationTypes.dll')}`,
+    `/r:${path.join(WPF_DIR, 'WindowsBase.dll')}`,
     `/out:${path.join(ROOT, 'app', 'FocusGuardApp.exe')}`,
     path.join(ROOT, 'app', 'Program.cs'),
     path.join(ROOT, 'app', 'ApiClient.cs'),
-    path.join(ROOT, 'app', 'MainForm.cs')
+    path.join(ROOT, 'app', 'MainForm.cs'),
+    path.join(ROOT, 'app', 'ProcessGuard.cs'),
+    path.join(ROOT, 'app', 'ExtensionGuard.cs')
   ],
   'csc.exe FocusGuardApp.exe'
 );

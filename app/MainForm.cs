@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace FocusGuardApp
 {
@@ -63,12 +64,16 @@ namespace FocusGuardApp
         private readonly ApiClient _api = new ApiClient("http://127.0.0.1:48291");
         private readonly EventWaitHandle _showEvent;
         private readonly bool _startInTray;
+        private readonly bool _tamperRestarted;
         private volatile bool _exiting;
         private bool _syncingUi;
         private Dictionary<string, object> _status;
 
         private NotifyIcon _trayIcon;
         private System.Windows.Forms.Timer _pollTimer;
+        private System.Windows.Forms.Timer _guardTimer;
+        private readonly ExtensionGuard _extensionGuard = new ExtensionGuard();
+        private string[] _knownExtensionIds = new string[0];
         private Thread _showListenerThread;
 
         // Top bar & navigation
@@ -262,10 +267,15 @@ namespace FocusGuardApp
         private Panel _pnlChangePass;
         private Label _lblUninstDesc;
 
-        public MainForm(bool startInTray, EventWaitHandle showEvent)
+        public MainForm(bool startInTray, bool tamperRestarted, EventWaitHandle showEvent)
         {
             _startInTray = startInTray;
+            _tamperRestarted = tamperRestarted;
             _showEvent = showEvent;
+
+            // Sync ProcessGuard immediately from disk so there is zero gap before the first HTTP poll.
+            _protectionEnabled = ProcessGuard.ReadProtectionEnabledFromDisk();
+            ProcessGuard.Apply(_protectionEnabled);
 
             Text = "FocusGuard — Study & Work Shield";
             Size = new Size(1060, 730);
@@ -286,16 +296,68 @@ namespace FocusGuardApp
             SelectView("overview");
             UpdateAuthControls();
 
+            SystemEvents.SessionEnding += OnSessionEnding;
+
+            if (_tamperRestarted && _protectionEnabled && _trayIcon != null)
+            {
+                try
+                {
+                    _trayIcon.ShowBalloonTip(4000, "FocusGuard Uninstall Protection Active",
+                        "FocusGuard was forcibly ended and automatically restored.", ToolTipIcon.Warning);
+                }
+                catch { }
+            }
+
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 5000;
             _pollTimer.Tick += delegate { RefreshStatusAsync(); };
             _pollTimer.Start();
+
+            _guardTimer = new System.Windows.Forms.Timer();
+            _guardTimer.Interval = 350;
+            _guardTimer.Tick += OnGuardTick;
+            _guardTimer.Start();
 
             _showListenerThread = new Thread(ListenForShowSignal);
             _showListenerThread.IsBackground = true;
             _showListenerThread.Start();
 
             RefreshStatusAsync();
+        }
+
+        private void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            ProcessGuard.PrepareForGracefulExit();
+            _exiting = true;
+        }
+
+        private void OnGuardTick(object sender, EventArgs e)
+        {
+            if (_exiting) return;
+            if (ProcessGuard.HasExternalExitSignal())
+            {
+                ProcessGuard.PrepareForGracefulExit();
+                _exiting = true;
+                Close();
+                return;
+            }
+            bool extGuardActive = _protectionEnabled && !_api.IsUnlocked;
+            _extensionGuard.TickAsync(extGuardActive, _knownExtensionIds, OnExtensionTamperBlocked);
+        }
+
+        private void OnExtensionTamperBlocked(string title, string message)
+        {
+            SafeUi(delegate
+            {
+                try
+                {
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.ShowBalloonTip(3500, title, message, ToolTipIcon.Warning);
+                    }
+                }
+                catch { }
+            });
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -329,7 +391,10 @@ namespace FocusGuardApp
                 return;
             }
             _exiting = true;
+            try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
             if (_pollTimer != null) _pollTimer.Stop();
+            if (_guardTimer != null) _guardTimer.Stop();
+            ProcessGuard.PrepareForGracefulExit();
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
@@ -379,6 +444,22 @@ namespace FocusGuardApp
             menu.Items.Add("Update FocusGuard Now", null, delegate { DoSelfUpdate(); });
             menu.Items.Add("Hide Tray Icon (Service Keeps Running)", null, delegate
             {
+                if (_protectionEnabled && !_api.IsUnlocked)
+                {
+                    try
+                    {
+                        if (_trayIcon != null)
+                        {
+                            _trayIcon.ShowBalloonTip(3500, "FocusGuard Uninstall Protection Active",
+                                "Unlock FocusGuard or turn OFF Uninstall Protection first to exit.", ToolTipIcon.Warning);
+                        }
+                    }
+                    catch { }
+                    ShowAndActivate();
+                    ShowBanner("Uninstall Protection is ON — unlock FocusGuard or turn OFF Uninstall Protection first to exit.", true);
+                    return;
+                }
+                ProcessGuard.PrepareForGracefulExit();
                 _exiting = true;
                 Close();
             });
@@ -2348,6 +2429,7 @@ namespace FocusGuardApp
                             Process.Start(psi);
                         }
                         catch { }
+                        ProcessGuard.PrepareForGracefulExit();
                         _exiting = true;
                         Close();
                     });
@@ -3255,6 +3337,7 @@ namespace FocusGuardApp
                         MessageBox.Show(this,
                             "Uninstall authorized. FocusGuard will finish cleaning up in ~5 seconds.",
                             "FocusGuard Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        ProcessGuard.PrepareForGracefulExit();
                         _exiting = true;
                         Close();
                     });
@@ -3447,6 +3530,9 @@ namespace FocusGuardApp
                     _protectionEnabled = protEnabled;
                     if (protEnabled) _enablingProtectionFlow = false;
                 }
+                ProcessGuard.Apply(_protectionEnabled);
+                var extIdList = GetStringList(_status, "extensionIds");
+                _knownExtensionIds = extIdList.ToArray();
                 bool setupCompleted = !_status.ContainsKey("setupCompleted") || GetBool(_status, "setupCompleted");
                 bool relayConfigured = GetBool(_status, "relayConfigured");
                 bool clockTampered = GetBool(_status, "clockTampered");

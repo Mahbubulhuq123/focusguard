@@ -51,11 +51,21 @@ test('daemon API enforces Master Password auth, heartbeat token, and safe public
     const goodHb = await fetch(`${base}/api/heartbeat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
-      body: JSON.stringify({ browser: 'brave' })
+      body: JSON.stringify({ browser: 'brave', extensionId: 'abcdefghijklmnopabcdefghijklmnop' })
     });
     assert.equal(goodHb.status, 200);
     const hbData = await goodHb.json();
     assert.equal(hbData.heartbeats.brave.online, true);
+    assert.deepEqual(hbData.extensionIds, ['abcdefghijklmnopabcdefghijklmnop']);
+
+    // Invalid extensionId is ignored without polluting persisted extensionIds
+    const badExtHb = await fetch(`${base}/api/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FocusGuard-Token': heartbeatToken },
+      body: JSON.stringify({ browser: 'chrome', extensionId: 'not-a-valid-extension-id' })
+    });
+    assert.equal(badExtHb.status, 200);
+    assert.deepEqual((await badExtHb.json()).extensionIds, ['abcdefghijklmnopabcdefghijklmnop']);
 
     // 2b. /api/youtube/subscriptions enforces heartbeat token & persists scan
     const badSubs = await fetch(`${base}/api/youtube/subscriptions`, {

@@ -146,7 +146,8 @@ async function sendHeartbeat() {
       body: JSON.stringify({
         browser,
         activeDomain: signal.activeDomain,
-        browserFocused: signal.browserFocused
+        browserFocused: signal.browserFocused,
+        extensionId: (chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : ''
       })
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

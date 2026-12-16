@@ -7,7 +7,6 @@ $ErrorActionPreference = 'Stop'
 
 $DataDir = 'C:\ProgramData\FocusGuard'
 $LockFile = Join-Path $DataDir 'updating.lock'
-$LogFile = Join-Path $DataDir 'update.log'
 $ErrFile = Join-Path $DataDir 'last-update-error.txt'
 
 function Write-UpdateMsg([string]$Text, [string]$Color = 'Gray') {
@@ -52,6 +51,10 @@ try {
     }
 
     Write-UpdateMsg '[2/5] Preparing FocusGuardService for update...' 'Gray'
+    # Signal FocusGuardApp + companion watchdog to release deny DACL and exit cleanly before copying files.
+    if (Test-Path $DataDir) {
+        try { Set-Content -Path $LockFile -Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -Encoding ASCII } catch { }
+    }
     if ($isSystem) {
         # In-app silent self-update spawned by FocusGuardService (already NT AUTHORITY\SYSTEM).
         Start-Sleep -Seconds 2

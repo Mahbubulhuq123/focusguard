@@ -415,6 +415,7 @@ function createServer({
       usage: usageTracker.getSnapshot(cfg.usageLockouts || []),
       partner: getPartnerPublicSummary(),
       heartbeats: enforcer.getHeartbeatSnapshot(),
+      extensionIds: enforcer.getExtensionIds(),
       missingHeartbeatBrowsers: enforcer.missingHeartbeatBrowsers,
       blockedDomains: cfg.blockedDomains,
       effectiveBlockedDomains: Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [],
@@ -633,7 +634,8 @@ function createServer({
         const body = await readJsonBody(req);
         enforcer.recordHeartbeat(body.browser, {
           activeDomain: body.activeDomain,
-          browserFocused: body.browserFocused
+          browserFocused: body.browserFocused,
+          extensionId: body.extensionId
         });
         await runTick();
         return sendJson(res, 200, buildPublicStatus());
@@ -1502,6 +1504,10 @@ function createServer({
         resolve();
       });
     });
+    // Clear any stale graceful-exit flag from a completed update or restart.
+    if (!dryRun) {
+      try { fs.unlinkSync(path.join(dataDir, 'graceful-exit.flag')); } catch { /* ignore */ }
+    }
     // Self-heal browser policies and NTFS/SCM ACLs after updates or reboots.
     if (!dryRun && stateCache.config.shieldLocked) {
       applyBrowserPolicies({

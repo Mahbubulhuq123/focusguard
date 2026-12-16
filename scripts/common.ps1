@@ -56,6 +56,11 @@ function Get-FocusGuardVersion([string]$RepoRoot) {
 }
 
 function Stop-FocusGuardAppAndWait {
+    # Give FocusGuardApp + watchdog up to 1.6s to notice updating.lock and release PROCESS_TERMINATE deny DACL cleanly.
+    for ($i = 0; $i -lt 8; $i++) {
+        if (-not (Get-Process -Name 'FocusGuardApp' -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 200
+    }
     Stop-Process -Name 'FocusGuardApp' -Force -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 25; $i++) {
         if (-not (Get-Process -Name 'FocusGuardApp' -ErrorAction SilentlyContinue)) { break }
@@ -165,11 +170,14 @@ function Build-FocusGuardApp([string]$DataDir) {
     $appDir = Join-Path $DataDir 'app'
     $appOut = Join-Path $appDir 'FocusGuardApp.exe'
     $icoPath = Join-Path $appDir 'focusguard.ico'
+    $wpfDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF'
     $src1 = Join-Path $appDir 'Program.cs'
     $src2 = Join-Path $appDir 'ApiClient.cs'
     $src3 = Join-Path $appDir 'MainForm.cs'
+    $src4 = Join-Path $appDir 'ProcessGuard.cs'
+    $src5 = Join-Path $appDir 'ExtensionGuard.cs'
     for ($attempt = 1; $attempt -le 3; $attempt++) {
-        & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$appOut" $src1 $src2 $src3
+        & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/r:$wpfDir\UIAutomationClient.dll" "/r:$wpfDir\UIAutomationTypes.dll" "/r:$wpfDir\WindowsBase.dll" "/out:$appOut" $src1 $src2 $src3 $src4 $src5
         if ($LASTEXITCODE -eq 0) { return $appOut }
         Start-Sleep -Seconds 1
     }

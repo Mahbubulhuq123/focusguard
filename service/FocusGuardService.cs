@@ -108,9 +108,9 @@ namespace FocusGuard
                         }
                         else
                         {
-                            Log("Daemon exited unexpectedly (" + proc.ExitCode + "); restarting in 2s");
+                            Log("Daemon exited unexpectedly (" + proc.ExitCode + "); restarting in 800ms");
                         }
-                        Thread.Sleep(2000);
+                        Thread.Sleep(800);
                     }
                 }
                 catch (Exception ex)
