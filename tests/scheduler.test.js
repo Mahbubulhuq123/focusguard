@@ -331,3 +331,89 @@ test('expired one-time date_range schedules & usage rules auto-prune while repea
   assert.deepEqual(pruned.config.schedules.map((s) => s.id), ['wk', 'mo']);
   assert.deepEqual(pruned.config.usageLockouts.map((r) => r.id), ['u-mo']);
 });
+
+test('per-schedule and per-lockout blockedApps + customTargets isolate software-only, site-only, mixed, and all-target rules', () => {
+  const cfg = {
+    blockedDomains: ['facebook.com', 'reddit.com'],
+    blockedApps: ['vlc.exe', 'discord.exe'],
+    quickFocusUntil: 0,
+    quickFocusCustomTargets: false,
+    quickFocusDomains: [],
+    quickFocusApps: [],
+    usageLockoutUntil: 0,
+    usageLockoutCustomTargets: false,
+    usageLockoutDomains: [],
+    usageLockoutApps: [],
+    schedules: [
+      {
+        id: 'app-only',
+        name: 'VLC Only Morning',
+        type: 'weekly',
+        days: [1],
+        start: '09:00',
+        end: '11:00',
+        customTargets: true,
+        blockedDomains: [],
+        blockedApps: ['vlc.exe'],
+        enabled: true
+      },
+      {
+        id: 'site-only',
+        name: 'Reddit Only Overlap',
+        type: 'weekly',
+        days: [1],
+        start: '10:00',
+        end: '12:00',
+        customTargets: true,
+        blockedDomains: ['reddit.com'],
+        blockedApps: [],
+        enabled: true
+      },
+      {
+        id: 'all-targets',
+        name: 'Full Focus Afternoon',
+        type: 'weekly',
+        days: [1],
+        start: '13:00',
+        end: '15:00',
+        customTargets: false,
+        blockedDomains: [],
+        blockedApps: [],
+        enabled: true
+      }
+    ]
+  };
+
+  // Monday 09:30 -> software-only schedule MUST NOT block websites
+  const sAppOnly = evaluateScheduleState(cfg, new Date(2026, 11, 7, 9, 30, 0).getTime());
+  assert.equal(sAppOnly.active, true);
+  assert.equal(sAppOnly.allTargetsActive, false);
+  assert.deepEqual(sAppOnly.effectiveBlockedDomains, []);
+  assert.deepEqual(sAppOnly.effectiveBlockedApps, ['vlc.exe']);
+
+  // Monday 10:30 -> app-only + site-only union
+  const sUnion = evaluateScheduleState(cfg, new Date(2026, 11, 7, 10, 30, 0).getTime());
+  assert.equal(sUnion.active, true);
+  assert.equal(sUnion.allTargetsActive, false);
+  assert.deepEqual(sUnion.effectiveBlockedDomains, ['reddit.com']);
+  assert.deepEqual(sUnion.effectiveBlockedApps, ['vlc.exe']);
+
+  // Monday 11:30 -> site-only schedule MUST NOT block software
+  const sSiteOnly = evaluateScheduleState(cfg, new Date(2026, 11, 7, 11, 30, 0).getTime());
+  assert.equal(sSiteOnly.active, true);
+  assert.deepEqual(sSiteOnly.effectiveBlockedDomains, ['reddit.com']);
+  assert.deepEqual(sSiteOnly.effectiveBlockedApps, []);
+
+  // Monday 14:00 -> all-targets blocks ALL configured domains + ALL configured apps
+  const sAll = evaluateScheduleState(cfg, new Date(2026, 11, 7, 14, 0, 0).getTime());
+  assert.equal(sAll.active, true);
+  assert.equal(sAll.allTargetsActive, true);
+  assert.deepEqual(sAll.effectiveBlockedDomains.sort(), ['facebook.com', 'reddit.com']);
+  assert.deepEqual(sAll.effectiveBlockedApps.sort(), ['discord.exe', 'vlc.exe']);
+
+  // Tamper fail-closed blocks ALL configured domains + ALL configured apps
+  const sTamper = evaluateScheduleState(cfg, new Date(2026, 11, 7, 16, 0, 0).getTime(), { clockTampered: true });
+  assert.equal(sTamper.active, true);
+  assert.equal(sTamper.allTargetsActive, true);
+  assert.deepEqual(sTamper.effectiveBlockedApps.sort(), ['discord.exe', 'vlc.exe']);
+});

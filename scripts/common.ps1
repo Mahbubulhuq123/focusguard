@@ -176,8 +176,9 @@ function Build-FocusGuardApp([string]$DataDir) {
     $src3 = Join-Path $appDir 'MainForm.cs'
     $src4 = Join-Path $appDir 'ProcessGuard.cs'
     $src5 = Join-Path $appDir 'ExtensionGuard.cs'
+    $src6 = Join-Path $appDir 'AppCatalog.cs'
     for ($attempt = 1; $attempt -le 3; $attempt++) {
-        & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/r:$wpfDir\UIAutomationClient.dll" "/r:$wpfDir\UIAutomationTypes.dll" "/r:$wpfDir\WindowsBase.dll" "/out:$appOut" $src1 $src2 $src3 $src4 $src5
+        & $cscExe /nologo /target:winexe "/win32icon:$icoPath" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Xml.dll "/r:$wpfDir\UIAutomationClient.dll" "/r:$wpfDir\UIAutomationTypes.dll" "/r:$wpfDir\WindowsBase.dll" "/out:$appOut" $src1 $src2 $src3 $src4 $src5 $src6
         if ($LASTEXITCODE -eq 0) { return $appOut }
         Start-Sleep -Seconds 1
     }

@@ -150,3 +150,47 @@ test('UsageTracker tracks per-rule website usage separately when rule specifies 
   assert.ok(trig);
   assert.equal(trig.rule.id, 'reddit-cap');
 });
+
+test('UsageTracker tracks running PC software usage without inflating all_browsers and triggers custom software lockout', () => {
+  let now = new Date(2026, 11, 13, 14, 0, 0).getTime();
+  const tracker = new UsageTracker({ nowFn: () => now });
+  const vlcRule = {
+    id: 'vlc-cap',
+    name: 'VLC 1m Cap',
+    scope: 'distracting_sites',
+    limitMinutes: 1,
+    windowMinutes: 60,
+    lockoutMinutes: 20,
+    customTargets: true,
+    blockedDomains: [],
+    blockedApps: ['vlc.exe'],
+    enabled: true
+  };
+  const browserRule = {
+    id: 'browser-cap',
+    name: 'Browser Cap',
+    scope: 'all_browsers',
+    limitMinutes: 1,
+    windowMinutes: 60,
+    lockoutMinutes: 20,
+    enabled: true
+  };
+
+  // Running discord.exe (no browser active) must NOT trigger vlc-only rule or browser rule
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: false, distractingActive: true, activeApps: ['discord.exe'] });
+  now += 30_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: false, distractingActive: true, activeApps: ['discord.exe'] });
+  assert.equal(tracker.evaluateRules([vlcRule, browserRule], false), null);
+  assert.equal(tracker.getSnapshot([vlcRule]).todayBrowserSec, 0);
+  assert.equal(tracker.getSnapshot([vlcRule]).todayDistractingSec, 60);
+
+  // Running vlc.exe for 60s triggers vlc-cap without inflating all_browsers
+  now += 60_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: false, distractingActive: true, activeApps: ['vlc.exe'] });
+  now += 30_000;
+  tracker.recordTick({ deltaSec: 30, anyBrowserActive: false, distractingActive: true, activeApps: ['vlc.exe'] });
+  assert.equal(tracker.getSnapshot([vlcRule]).todayBrowserSec, 0);
+  const trig = tracker.evaluateRules([vlcRule, browserRule], false);
+  assert.ok(trig);
+  assert.equal(trig.rule.id, 'vlc-cap');
+});

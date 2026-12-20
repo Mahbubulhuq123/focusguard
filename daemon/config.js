@@ -19,6 +19,104 @@ const DEFAULT_DOMAINS = [
   '9gag.com'
 ];
 
+// Critical Windows OS, shell, admin tools, and FocusGuard runtime processes that must never be blocked.
+const PROTECTED_SYSTEM_EXES = new Set([
+  'focusguardapp.exe',
+  'focusguardservice.exe',
+  'node.exe',
+  'system',
+  'system.exe',
+  'idle.exe',
+  'registry.exe',
+  'smss.exe',
+  'csrss.exe',
+  'wininit.exe',
+  'services.exe',
+  'lsass.exe',
+  'lsm.exe',
+  'svchost.exe',
+  'fontdrvhost.exe',
+  'dwm.exe',
+  'winlogon.exe',
+  'logonui.exe',
+  'userinit.exe',
+  'explorer.exe',
+  'sihost.exe',
+  'taskhostw.exe',
+  'taskhost.exe',
+  'ctfmon.exe',
+  'conhost.exe',
+  'dllhost.exe',
+  'rundll32.exe',
+  'regsvr32.exe',
+  'msiexec.exe',
+  'spoolsv.exe',
+  'audiodg.exe',
+  'wmiprvse.exe',
+  'searchindexer.exe',
+  'searchhost.exe',
+  'searchapp.exe',
+  'startmenuexperiencehost.exe',
+  'shellexperiencehost.exe',
+  'textinputhost.exe',
+  'runtimebroker.exe',
+  'applicationframehost.exe',
+  'systemsettings.exe',
+  'securityhealthservice.exe',
+  'securityhealthsystray.exe',
+  'msmpeng.exe',
+  'nissrv.exe',
+  'smartscreen.exe',
+  'taskmgr.exe',
+  'cmd.exe',
+  'powershell.exe',
+  'pwsh.exe',
+  'windowsterminal.exe',
+  'openconsole.exe',
+  'sc.exe',
+  'schtasks.exe',
+  'icacls.exe',
+  'reg.exe',
+  'attrib.exe',
+  'ipconfig.exe',
+  'robocopy.exe',
+  'takeown.exe',
+  'tasklist.exe',
+  'taskkill.exe',
+  'csc.exe',
+  'consent.exe',
+  'wlanext.exe',
+  'dashost.exe',
+  'aggregatorhost.exe'
+]);
+
+const VALID_APP_EXE_RE = /^[a-z0-9][a-z0-9._ ()+-]{0,115}\.exe$/i;
+
+function normalizeAppExe(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  const commaIdx = s.lastIndexOf(',');
+  if (commaIdx > 0 && /^-?\d+$/.test(s.slice(commaIdx + 1).trim())) {
+    s = s.slice(0, commaIdx).trim();
+  }
+  const parts = s.split(/[\\/]/);
+  s = (parts[parts.length - 1] || '').trim().toLowerCase();
+  if (!s) return '';
+  if (!s.includes('.')) {
+    s += '.exe';
+  }
+  if (!VALID_APP_EXE_RE.test(s)) return '';
+  return s;
+}
+
+function isProtectedSystemExe(exe) {
+  const clean = String(exe || '').trim().toLowerCase();
+  return PROTECTED_SYSTEM_EXES.has(clean);
+}
+
 function hashSecret(plain) {
   if (typeof plain !== 'string' || plain.length < 8) {
     throw new Error('Secret must be at least 8 characters');
@@ -68,12 +166,18 @@ function createDefaultConfig({ passwordHash = '', recoveryHash = '', heartbeatTo
     shieldLocked: false,
     extensionsUnlockUntil: 0,
     quickFocusUntil: 0,
+    quickFocusCustomTargets: false,
     quickFocusDomains: [],
+    quickFocusApps: [],
     usageLockoutUntil: 0,
     usageLockoutName: '',
+    usageLockoutCustomTargets: false,
     usageLockoutDomains: [],
+    usageLockoutApps: [],
     partner: defaultPartnerConfig(),
     blockedDomains: [...DEFAULT_DOMAINS],
+    blockedApps: [],
+    appLabels: {},
     schedules: [
       {
         id: 'weekday-study',
@@ -84,7 +188,9 @@ function createDefaultConfig({ passwordHash = '', recoveryHash = '', heartbeatTo
         endDate: '',
         start: '09:00',
         end: '17:00',
+        customTargets: false,
         blockedDomains: [],
+        blockedApps: [],
         enabled: false
       }
     ],
@@ -180,29 +286,59 @@ function loadConfig(dataDir) {
         config.partner.provider = 'password';
       }
     }
+    if (!Array.isArray(config.blockedApps)) config.blockedApps = [];
+    if (!config.appLabels || typeof config.appLabels !== 'object' || Array.isArray(config.appLabels)) {
+      config.appLabels = {};
+    }
     if (!Array.isArray(config.quickFocusDomains)) config.quickFocusDomains = [];
+    if (!Array.isArray(config.quickFocusApps)) config.quickFocusApps = [];
+    if (typeof config.quickFocusCustomTargets !== 'boolean') {
+      config.quickFocusCustomTargets = config.quickFocusDomains.length > 0 || config.quickFocusApps.length > 0;
+    }
     if (!Array.isArray(config.usageLockoutDomains)) config.usageLockoutDomains = [];
+    if (!Array.isArray(config.usageLockoutApps)) config.usageLockoutApps = [];
+    if (typeof config.usageLockoutCustomTargets !== 'boolean') {
+      config.usageLockoutCustomTargets = config.usageLockoutDomains.length > 0 || config.usageLockoutApps.length > 0;
+    }
     if (!Array.isArray(config.usageLockouts)) config.usageLockouts = [];
-    config.usageLockouts = config.usageLockouts.map((r) => ({
-      ...r,
-      activeMode: ['always', 'weekly', 'date_range'].includes(r && r.activeMode) ? r.activeMode : 'always',
-      days: Array.isArray(r && r.days) ? r.days : [],
-      startDate: r && typeof r.startDate === 'string' ? r.startDate : '',
-      endDate: r && typeof r.endDate === 'string' ? r.endDate : '',
-      repeatMonthly: Boolean(r && r.repeatMonthly),
-      blockedDomains: Array.isArray(r && r.blockedDomains) ? r.blockedDomains : []
-    }));
+    config.usageLockouts = config.usageLockouts.map((r) => {
+      const ruleDomains = Array.isArray(r && r.blockedDomains) ? r.blockedDomains : [];
+      const ruleApps = Array.isArray(r && r.blockedApps) ? r.blockedApps : [];
+      const customTargets = typeof (r && r.customTargets) === 'boolean'
+        ? r.customTargets
+        : (ruleDomains.length > 0 || ruleApps.length > 0);
+      return {
+        ...r,
+        activeMode: ['always', 'weekly', 'date_range'].includes(r && r.activeMode) ? r.activeMode : 'always',
+        days: Array.isArray(r && r.days) ? r.days : [],
+        startDate: r && typeof r.startDate === 'string' ? r.startDate : '',
+        endDate: r && typeof r.endDate === 'string' ? r.endDate : '',
+        repeatMonthly: Boolean(r && r.repeatMonthly),
+        customTargets,
+        blockedDomains: ruleDomains,
+        blockedApps: ruleApps
+      };
+    });
     if (!Number.isFinite(Number(config.usageLockoutUntil))) config.usageLockoutUntil = 0;
     if (typeof config.usageLockoutName !== 'string') config.usageLockoutName = '';
     if (Array.isArray(config.schedules)) {
-      config.schedules = config.schedules.map((s) => ({
-        ...s,
-        type: s && s.type === 'date_range' ? 'date_range' : 'weekly',
-        startDate: s && typeof s.startDate === 'string' ? s.startDate : '',
-        endDate: s && typeof s.endDate === 'string' ? s.endDate : '',
-        repeatMonthly: Boolean(s && s.repeatMonthly),
-        blockedDomains: Array.isArray(s && s.blockedDomains) ? s.blockedDomains : []
-      }));
+      config.schedules = config.schedules.map((s) => {
+        const ruleDomains = Array.isArray(s && s.blockedDomains) ? s.blockedDomains : [];
+        const ruleApps = Array.isArray(s && s.blockedApps) ? s.blockedApps : [];
+        const customTargets = typeof (s && s.customTargets) === 'boolean'
+          ? s.customTargets
+          : (ruleDomains.length > 0 || ruleApps.length > 0);
+        return {
+          ...s,
+          type: s && s.type === 'date_range' ? 'date_range' : 'weekly',
+          startDate: s && typeof s.startDate === 'string' ? s.startDate : '',
+          endDate: s && typeof s.endDate === 'string' ? s.endDate : '',
+          repeatMonthly: Boolean(s && s.repeatMonthly),
+          customTargets,
+          blockedDomains: ruleDomains,
+          blockedApps: ruleApps
+        };
+      });
     }
     return { config, secretKey, configTampered: !valid, error: valid ? null : 'Config HMAC mismatch' };
   } catch (err) {
@@ -271,12 +407,51 @@ function sanitizeDomainList(rawList) {
   return cleaned;
 }
 
+function sanitizeAppList(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const cleaned = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const exe = normalizeAppExe(raw);
+    if (!exe) throw new Error(`Invalid software executable: ${raw}`);
+    if (isProtectedSystemExe(exe)) {
+      throw new Error(`Cannot block protected Windows or FocusGuard system process: ${exe}`);
+    }
+    if (!seen.has(exe)) {
+      seen.add(exe);
+      cleaned.push(exe);
+    }
+  }
+  return cleaned;
+}
+
+function sanitizeAppLabels(rawMap, existingMap = {}) {
+  const out = {};
+  if (existingMap && typeof existingMap === 'object' && !Array.isArray(existingMap)) {
+    for (const [k, v] of Object.entries(existingMap)) {
+      const exe = normalizeAppExe(k);
+      const label = String(v || '').trim().slice(0, 120);
+      if (exe && label) out[exe] = label;
+    }
+  }
+  if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+    for (const [k, v] of Object.entries(rawMap)) {
+      const exe = normalizeAppExe(k);
+      const label = String(v || '').trim().slice(0, 120);
+      if (exe && label && !isProtectedSystemExe(exe)) out[exe] = label;
+    }
+  }
+  return out;
+}
+
 function validateConfigUpdate(patch, current) {
   if (!patch || typeof patch !== 'object') throw new Error('Invalid config payload');
   const next = {
     ...current,
     youtube: { ...current.youtube },
     partner: { ...defaultPartnerConfig(), ...(current.partner || {}) },
+    blockedApps: Array.isArray(current.blockedApps) ? [...current.blockedApps] : [],
+    appLabels: sanitizeAppLabels(null, current.appLabels),
     usageLockouts: Array.isArray(current.usageLockouts) ? [...current.usageLockouts] : []
   };
 
@@ -289,6 +464,14 @@ function validateConfigUpdate(patch, current) {
 
   if (Array.isArray(patch.blockedDomains)) {
     next.blockedDomains = sanitizeDomainList(patch.blockedDomains);
+  }
+
+  if (Array.isArray(patch.blockedApps)) {
+    next.blockedApps = sanitizeAppList(patch.blockedApps);
+  }
+
+  if (patch.appLabels && typeof patch.appLabels === 'object' && !Array.isArray(patch.appLabels)) {
+    next.appLabels = sanitizeAppLabels(patch.appLabels, next.appLabels);
   }
 
   if (Array.isArray(patch.schedules)) {
@@ -304,6 +487,13 @@ function validateConfigUpdate(patch, current) {
         throw new Error(`Start and end time cannot be identical for "${name}"`);
       }
       const ruleDomains = sanitizeDomainList(s.blockedDomains);
+      const ruleApps = sanitizeAppList(s.blockedApps);
+      const customTargets = typeof s.customTargets === 'boolean'
+        ? s.customTargets
+        : (ruleDomains.length > 0 || ruleApps.length > 0);
+      if (customTargets && ruleDomains.length === 0 && ruleApps.length === 0) {
+        throw new Error(`Select at least one website or software/app for "${name}", or choose All Blocked Sites & Software`);
+      }
       const type = s.type === 'date_range' ? 'date_range' : 'weekly';
       if (type === 'date_range') {
         const startDate = String(s.startDate || '').trim();
@@ -325,7 +515,9 @@ function validateConfigUpdate(patch, current) {
           repeatMonthly,
           start: s.start,
           end: s.end,
-          blockedDomains: ruleDomains,
+          customTargets,
+          blockedDomains: customTargets ? ruleDomains : [],
+          blockedApps: customTargets ? ruleApps : [],
           enabled: Boolean(s.enabled)
         });
       } else {
@@ -343,7 +535,9 @@ function validateConfigUpdate(patch, current) {
           repeatMonthly: false,
           start: s.start,
           end: s.end,
-          blockedDomains: ruleDomains,
+          customTargets,
+          blockedDomains: customTargets ? ruleDomains : [],
+          blockedApps: customTargets ? ruleApps : [],
           enabled: Boolean(s.enabled)
         });
       }
@@ -395,6 +589,13 @@ function validateConfigUpdate(patch, current) {
         }
       }
       const ruleDomains = sanitizeDomainList(r.blockedDomains);
+      const ruleApps = sanitizeAppList(r.blockedApps);
+      const customTargets = typeof r.customTargets === 'boolean'
+        ? r.customTargets
+        : (ruleDomains.length > 0 || ruleApps.length > 0);
+      if (customTargets && ruleDomains.length === 0 && ruleApps.length === 0) {
+        throw new Error(`Select at least one website or software/app for "${name}", or choose All Blocked Sites & Software`);
+      }
       rules.push({
         id: String(r.id || crypto.randomBytes(6).toString('hex')).slice(0, 40),
         name,
@@ -407,7 +608,9 @@ function validateConfigUpdate(patch, current) {
         startDate,
         endDate,
         repeatMonthly,
-        blockedDomains: ruleDomains,
+        customTargets,
+        blockedDomains: customTargets ? ruleDomains : [],
+        blockedApps: customTargets ? ruleApps : [],
         enabled: Boolean(r.enabled)
       });
     }
@@ -431,8 +634,11 @@ function validateConfigUpdate(patch, current) {
 
 module.exports = {
   DEFAULT_DOMAINS,
+  PROTECTED_SYSTEM_EXES,
   hashSecret,
   verifySecret,
+  normalizeAppExe,
+  isProtectedSystemExe,
   createDefaultConfig,
   signConfig,
   verifyConfigSignature,
@@ -441,5 +647,7 @@ module.exports = {
   loadConfig,
   saveConfig,
   sanitizeDomainList,
+  sanitizeAppList,
+  sanitizeAppLabels,
   validateConfigUpdate
 };

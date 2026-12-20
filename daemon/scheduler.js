@@ -157,6 +157,7 @@ function isScheduleActiveAt(schedule, nowDate) {
 function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   const { clockTampered = false, configTampered = false } = flags;
   const globalDomains = Array.isArray(config?.blockedDomains) ? config.blockedDomains : [];
+  const globalApps = Array.isArray(config?.blockedApps) ? config.blockedApps : [];
 
   if (configTampered) {
     return {
@@ -166,7 +167,9 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
       endsAt: 0,
       remainingMs: 0,
       allDomainsActive: true,
-      effectiveBlockedDomains: [...globalDomains]
+      allTargetsActive: true,
+      effectiveBlockedDomains: [...globalDomains],
+      effectiveBlockedApps: [...globalApps]
     };
   }
 
@@ -178,7 +181,9 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
       endsAt: 0,
       remainingMs: 0,
       allDomainsActive: true,
-      effectiveBlockedDomains: [...globalDomains]
+      allTargetsActive: true,
+      effectiveBlockedDomains: [...globalDomains],
+      effectiveBlockedApps: [...globalApps]
     };
   }
 
@@ -186,17 +191,27 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   let reason = 'idle';
   let activeScheduleName = '';
   let endsAt = 0;
-  let allDomainsActive = false;
+  let allTargetsActive = false;
   const targetedDomains = new Set();
+  const targetedApps = new Set();
 
-  function absorbTargets(list) {
-    if (!Array.isArray(list) || list.length === 0) {
-      allDomainsActive = true;
+  function absorbRuleTargets(customTargetsFlag, domainsList, appsList) {
+    const dList = Array.isArray(domainsList) ? domainsList : [];
+    const aList = Array.isArray(appsList) ? appsList : [];
+    const isCustom = typeof customTargetsFlag === 'boolean'
+      ? customTargetsFlag
+      : (dList.length > 0 || aList.length > 0);
+    if (!isCustom) {
+      allTargetsActive = true;
       return;
     }
-    for (const d of list) {
+    for (const d of dList) {
       const clean = String(d || '').trim().toLowerCase();
       if (clean) targetedDomains.add(clean);
+    }
+    for (const a of aList) {
+      const clean = String(a || '').trim().toLowerCase();
+      if (clean) targetedApps.add(clean);
     }
   }
 
@@ -205,12 +220,12 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
     reason = 'quick_focus';
     activeScheduleName = 'Regular Lockout';
     endsAt = Number(config.quickFocusUntil);
-    absorbTargets(config.quickFocusDomains);
+    absorbRuleTargets(config.quickFocusCustomTargets, config.quickFocusDomains, config.quickFocusApps);
   }
 
   if (config && Number(config.usageLockoutUntil) > nowMs) {
     const uEnd = Number(config.usageLockoutUntil);
-    absorbTargets(config.usageLockoutDomains);
+    absorbRuleTargets(config.usageLockoutCustomTargets, config.usageLockoutDomains, config.usageLockoutApps);
     if (!active || uEnd > endsAt) {
       active = true;
       reason = reason === 'quick_focus' ? 'quick_focus_and_usage' : 'usage_lockout';
@@ -223,7 +238,7 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   for (const s of (config?.schedules || [])) {
     if (isScheduleActiveAt(s, nowDate)) {
       const schedEnd = computeScheduleEndMs(nowDate, s.start, s.end);
-      absorbTargets(s.blockedDomains);
+      absorbRuleTargets(s.customTargets, s.blockedDomains, s.blockedApps);
       if (!active || schedEnd > endsAt) {
         active = true;
         reason = reason === 'quick_focus' ? 'quick_focus_and_schedule' : 'schedule';
@@ -234,11 +249,14 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
   }
 
   let effectiveBlockedDomains = [];
+  let effectiveBlockedApps = [];
   if (active) {
-    if (allDomainsActive) {
+    if (allTargetsActive) {
       effectiveBlockedDomains = [...new Set([...globalDomains, ...targetedDomains])];
+      effectiveBlockedApps = [...new Set([...globalApps, ...targetedApps])];
     } else {
       effectiveBlockedDomains = [...targetedDomains];
+      effectiveBlockedApps = [...targetedApps];
     }
   }
 
@@ -248,8 +266,10 @@ function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
     activeScheduleName,
     endsAt,
     remainingMs: active && endsAt > nowMs ? endsAt - nowMs : 0,
-    allDomainsActive,
-    effectiveBlockedDomains
+    allDomainsActive: allTargetsActive,
+    allTargetsActive,
+    effectiveBlockedDomains,
+    effectiveBlockedApps
   };
 }
 

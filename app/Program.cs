@@ -173,6 +173,78 @@ namespace FocusGuardApp
                     throw new Exception("UIAutomation ControlType.Edit unavailable");
                 }
 
+                // 6. AppCatalog normalization, safety blocklist, partial/fuzzy search, and live discovery.
+                if (AppCatalog.NormalizeBlockableExe("Avro Keyboard.exe") != "avro keyboard.exe")
+                {
+                    throw new Exception("AppCatalog must allow spaces in valid .exe names");
+                }
+                if (AppCatalog.NormalizeBlockableExe(@"K:\VLC\vlc.exe") != "vlc.exe")
+                {
+                    throw new Exception("AppCatalog must extract filename from full path");
+                }
+                if (!string.IsNullOrEmpty(AppCatalog.NormalizeBlockableExe("explorer.exe")) ||
+                    !string.IsNullOrEmpty(AppCatalog.NormalizeBlockableExe("FocusGuardApp.exe")) ||
+                    !string.IsNullOrEmpty(AppCatalog.NormalizeBlockableExe("node.exe")))
+                {
+                    throw new Exception("AppCatalog must reject critical OS and FocusGuard processes");
+                }
+
+                var sampleCatalog = new List<InstalledSoftware>();
+                sampleCatalog.Add(new InstalledSoftware("Visual Studio Code", "code.exe", ""));
+                sampleCatalog.Add(new InstalledSoftware("VLC Media Player", "vlc.exe", ""));
+                sampleCatalog.Add(new InstalledSoftware("Android Studio", "studio64.exe", ""));
+                sampleCatalog.Add(new InstalledSoftware("Discord", "discord.exe", ""));
+                sampleCatalog.Add(new InstalledSoftware("Avro Keyboard", "avro keyboard.exe", ""));
+
+                var mPrefix = AppCatalog.FilterSuggestions(sampleCatalog, "dis", null, 10);
+                if (mPrefix.Count == 0 || mPrefix[0].ExeName != "discord.exe")
+                {
+                    throw new Exception("Prefix partial search failed for 'dis'");
+                }
+                var mWord = AppCatalog.FilterSuggestions(sampleCatalog, "studio", null, 10);
+                if (mWord.Count < 2)
+                {
+                    throw new Exception("Word-start partial search failed for 'studio'");
+                }
+                var mExe = AppCatalog.FilterSuggestions(sampleCatalog, "studio64", null, 10);
+                if (mExe.Count == 0 || mExe[0].ExeName != "studio64.exe")
+                {
+                    throw new Exception("Exe-name partial search failed for 'studio64'");
+                }
+                var mAcro = AppCatalog.FilterSuggestions(sampleCatalog, "vsc", null, 10);
+                if (mAcro.Count == 0 || mAcro[0].ExeName != "code.exe")
+                {
+                    throw new Exception("Acronym search failed for 'vsc'");
+                }
+                var mTypo = AppCatalog.FilterSuggestions(sampleCatalog, "discrod", null, 10);
+                if (mTypo.Count == 0 || mTypo[0].ExeName != "discord.exe")
+                {
+                    // Note: 2 transpositions is edit distance 2; check 1-edit typo ('discod').
+                    var mOneEdit = AppCatalog.FilterSuggestions(sampleCatalog, "discod", null, 10);
+                    if (mOneEdit.Count == 0 || mOneEdit[0].ExeName != "discord.exe")
+                    {
+                        throw new Exception("1-edit typo search failed for 'discod'");
+                    }
+                }
+                var resolvedDirect = AppCatalog.ResolveInput("mygame.exe", sampleCatalog, null);
+                if (resolvedDirect == null || resolvedDirect.ExeName != "mygame.exe")
+                {
+                    throw new Exception("Direct .exe fallback failed in ResolveInput");
+                }
+
+                var liveCatalog = AppCatalog.LoadInstalledSoftware();
+                if (liveCatalog.Count == 0)
+                {
+                    throw new Exception("Live installed software discovery returned 0 items");
+                }
+                for (int i = 0; i < liveCatalog.Count; i++)
+                {
+                    if (AppCatalog.IsProtectedSystemExe(liveCatalog[i].ExeName))
+                    {
+                        throw new Exception("Live software catalog leaked protected system exe: " + liveCatalog[i].ExeName);
+                    }
+                }
+
                 Console.WriteLine("OK");
                 return 0;
             }

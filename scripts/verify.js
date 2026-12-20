@@ -118,6 +118,7 @@ run(
     '/r:System.Windows.Forms.dll',
     '/r:System.Drawing.dll',
     '/r:System.Web.Extensions.dll',
+    '/r:System.Xml.dll',
     `/r:${path.join(WPF_DIR, 'UIAutomationClient.dll')}`,
     `/r:${path.join(WPF_DIR, 'UIAutomationTypes.dll')}`,
     `/r:${path.join(WPF_DIR, 'WindowsBase.dll')}`,
@@ -126,7 +127,8 @@ run(
     path.join(ROOT, 'app', 'ApiClient.cs'),
     path.join(ROOT, 'app', 'MainForm.cs'),
     path.join(ROOT, 'app', 'ProcessGuard.cs'),
-    path.join(ROOT, 'app', 'ExtensionGuard.cs')
+    path.join(ROOT, 'app', 'ExtensionGuard.cs'),
+    path.join(ROOT, 'app', 'AppCatalog.cs')
   ],
   'csc.exe FocusGuardApp.exe'
 );

@@ -6,6 +6,7 @@ const path = require('node:path');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { applyHostsContent, YOUTUBE_DOMAINS } = require('./hosts');
 const { domainMatchesList } = require('./usage');
+const { isProtectedSystemExe, normalizeAppExe } = require('./config');
 
 const DEFAULT_HOSTS_PATH = 'C:\\Windows\\System32\\drivers\\etc\\hosts';
 const HEARTBEAT_TIMEOUT_MS = 45_000;
@@ -42,18 +43,29 @@ function runSilent(cmd, args) {
   }
 }
 
-function getRunningBrowsers() {
+function getRunningProcesses() {
   return new Promise((resolve) => {
     execFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
-      if (err || !stdout) return resolve([]);
-      const lower = stdout.toLowerCase();
-      const running = [];
-      for (const [key, exe] of Object.entries(BROWSER_PROCESSES)) {
-        if (lower.includes(`"${exe}"`)) running.push(key);
+      const running = new Set();
+      if (err || !stdout) return resolve(running);
+      for (const line of String(stdout).split(/\r?\n/)) {
+        const m = line.match(/^"([^"]+)"/);
+        if (m && m[1]) {
+          running.add(m[1].trim().toLowerCase());
+        }
       }
       resolve(running);
     });
   });
+}
+
+async function getRunningBrowsers() {
+  const procs = await getRunningProcesses();
+  const running = [];
+  for (const [key, exe] of Object.entries(BROWSER_PROCESSES)) {
+    if (procs.has(exe)) running.push(key);
+  }
+  return running;
 }
 
 function syncHostsFile(domains, hostsPath = DEFAULT_HOSTS_PATH) {
@@ -531,14 +543,17 @@ function performUninstall(dataDir, { dryRun = false, hostsPath = DEFAULT_HOSTS_P
 }
 
 class Enforcer {
-  constructor({ dataDir, hostsPath = DEFAULT_HOSTS_PATH, dryRun = false, nowFn = () => Date.now() } = {}) {
+  constructor({ dataDir, hostsPath = DEFAULT_HOSTS_PATH, dryRun = false, nowFn = () => Date.now(), listProcessesFn = null, killAppFn = null } = {}) {
     this.dataDir = dataDir;
     this.hostsPath = hostsPath;
     this.dryRun = dryRun;
     this.nowFn = nowFn;
+    this.listProcessesFn = typeof listProcessesFn === 'function' ? listProcessesFn : null;
+    this.killAppFn = typeof killAppFn === 'function' ? killAppFn : null;
     this.heartbeats = { brave: 0, edge: 0, chrome: 0 };
     this.browserActivity = { brave: null, edge: null, chrome: null };
     this.extensionIds = this._loadExtensionIds();
+    this.runningProcesses = new Set();
     this.runningBrowsers = [];
     this.missingHeartbeatBrowsers = [];
     this.lastPolicyKey = '';
@@ -599,10 +614,10 @@ class Enforcer {
     }
   }
 
-  getActiveUsageSignals(blockedDomains = []) {
+  getActiveUsageSignals(blockedDomains = [], blockedApps = [], trackedApps = []) {
     const now = this.nowFn();
     let anyBrowserActive = false;
-    let distractingActive = false;
+    let distractingDomainActive = false;
     let activeDomain = '';
     let hadFreshActivity = false;
 
@@ -615,7 +630,7 @@ class Enforcer {
         if (act.activeDomain) {
           activeDomain = act.activeDomain;
           if (domainMatchesList(act.activeDomain, blockedDomains)) {
-            distractingActive = true;
+            distractingDomainActive = true;
           }
         }
       }
@@ -625,7 +640,82 @@ class Enforcer {
       anyBrowserActive = true;
     }
 
-    return { anyBrowserActive, distractingActive, activeDomain };
+    let distractingAppActive = false;
+    for (const rawApp of (Array.isArray(blockedApps) ? blockedApps : [])) {
+      const exe = normalizeAppExe(rawApp);
+      if (exe && !isProtectedSystemExe(exe) && this.runningProcesses.has(exe)) {
+        distractingAppActive = true;
+        break;
+      }
+    }
+
+    const activeApps = [];
+    const seenApps = new Set();
+    for (const rawApp of (Array.isArray(trackedApps) ? trackedApps : [])) {
+      const exe = normalizeAppExe(rawApp);
+      if (exe && !seenApps.has(exe) && !isProtectedSystemExe(exe) && this.runningProcesses.has(exe)) {
+        seenApps.add(exe);
+        activeApps.push(exe);
+      }
+    }
+
+    return {
+      anyBrowserActive,
+      distractingActive: distractingDomainActive || distractingAppActive,
+      distractingDomainActive,
+      distractingAppActive,
+      activeDomain,
+      activeApps
+    };
+  }
+
+  _killApp(exe) {
+    if (this.killAppFn) {
+      this.killAppFn(exe);
+      return;
+    }
+    if (this.dryRun) return;
+    try {
+      execFile('taskkill.exe', ['/F', '/T', '/IM', exe], { windowsHide: true, timeout: 4000 }, () => {});
+    } catch { /* ignore */ }
+  }
+
+  enforceBlockedApps(effectiveBlockedApps, runningSet) {
+    const killedApps = [];
+    if (!Array.isArray(effectiveBlockedApps) || effectiveBlockedApps.length === 0) return killedApps;
+    if (!runningSet || runningSet.size === 0) return killedApps;
+    for (const rawApp of effectiveBlockedApps) {
+      const exe = normalizeAppExe(rawApp);
+      if (!exe || isProtectedSystemExe(exe)) continue;
+      if (runningSet.has(exe)) {
+        this._killApp(exe);
+        killedApps.push(exe);
+      }
+    }
+    return killedApps;
+  }
+
+  async _fetchRunningProcesses() {
+    if (this.listProcessesFn) {
+      const res = await this.listProcessesFn();
+      if (res instanceof Set) return res;
+      const s = new Set();
+      for (const item of (Array.isArray(res) ? res : [])) {
+        const clean = String(item || '').trim().toLowerCase();
+        if (clean) s.add(clean);
+      }
+      return s;
+    }
+    if (this.dryRun) return new Set();
+    return getRunningProcesses();
+  }
+
+  async enforceAppsOnly(scheduleState) {
+    if (!scheduleState || !scheduleState.active) return [];
+    const apps = Array.isArray(scheduleState.effectiveBlockedApps) ? scheduleState.effectiveBlockedApps : [];
+    if (apps.length === 0) return [];
+    this.runningProcesses = await this._fetchRunningProcesses();
+    return this.enforceBlockedApps(apps, this.runningProcesses);
   }
 
   getHeartbeatSnapshot() {
@@ -643,7 +733,11 @@ class Enforcer {
 
   async tick(config, scheduleState) {
     const now = this.nowFn();
-    this.runningBrowsers = this.dryRun ? [] : await getRunningBrowsers();
+    this.runningProcesses = await this._fetchRunningProcesses();
+    this.runningBrowsers = [];
+    for (const [key, exe] of Object.entries(BROWSER_PROCESSES)) {
+      if (this.runningProcesses.has(exe)) this.runningBrowsers.push(key);
+    }
 
     const missing = [];
     if (scheduleState.active) {
@@ -659,9 +753,14 @@ class Enforcer {
     const activeDomains = Array.isArray(scheduleState.effectiveBlockedDomains)
       ? scheduleState.effectiveBlockedDomains
       : (config?.blockedDomains || []);
+    const activeApps = Array.isArray(scheduleState.effectiveBlockedApps)
+      ? scheduleState.effectiveBlockedApps
+      : [];
     const effectiveDomains = scheduleState.active
       ? [...activeDomains, ...(missing.length > 0 ? YOUTUBE_DOMAINS : [])]
       : [];
+    const effectiveApps = scheduleState.active ? activeApps : [];
+    const killedApps = this.enforceBlockedApps(effectiveApps, this.runningProcesses);
 
     if (!this.dryRun) {
       syncHostsFile(effectiveDomains, this.hostsPath);
@@ -680,6 +779,8 @@ class Enforcer {
 
     return {
       effectiveDomains,
+      effectiveApps,
+      killedApps,
       missingHeartbeatBrowsers: missing,
       youtubeFailClosed: missing.length > 0
     };
@@ -691,6 +792,7 @@ module.exports = {
   HEARTBEAT_TIMEOUT_MS,
   BROWSER_PROCESSES,
   BROWSER_POLICY_CONFIG,
+  getRunningProcesses,
   getRunningBrowsers,
   syncHostsFile,
   applyBrowserPolicies,

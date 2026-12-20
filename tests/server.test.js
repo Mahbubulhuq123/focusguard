@@ -1450,3 +1450,146 @@ test('browser policies keep //extensions unlocked and POST /api/youtube/subscrip
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PC software blocking API: unlock-free add, OS exe safety guard, locked removal, targeted lockout merge, and Enforcer killAppFn', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-apps-test-'));
+  const secretKey = crypto.randomBytes(32).toString('hex');
+  const heartbeatToken = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(tmpDir, 'secret.key'), secretKey, 'utf8');
+  saveConfig(tmpDir, createDefaultConfig({
+    passwordHash: hashSecret('MasterPass!2026'),
+    heartbeatToken,
+    uninstallProtectionEnabled: true
+  }), secretKey);
+
+  const running = new Set(['vlc.exe', 'discord.exe', 'avro keyboard.exe']);
+  const killed = [];
+  const app = createServer({
+    dataDir: tmpDir,
+    port: 0,
+    dryRun: true,
+    listProcessesFn: () => new Set(running),
+    killAppFn: (exe) => {
+      killed.push(exe);
+      running.delete(exe);
+      return true;
+    }
+  });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    // 1. Critical OS & FocusGuard processes are rejected with HTTP 400
+    for (const forbidden of ['explorer.exe', 'node.exe', 'FocusGuardApp.exe', 'cmd.exe']) {
+      const bad = await fetch(`${base}/api/apps/add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exe: forbidden, name: 'Forbidden' })
+      });
+      assert.equal(bad.status, 400, `${forbidden} must be rejected`);
+    }
+
+    // 2. Adding normal software (including exe with spaces) works WITHOUT Settings unlock
+    const addVlc = await fetch(`${base}/api/apps/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exe: 'K:\\VLC\\vlc.exe', name: 'VLC Media Player' })
+    });
+    assert.equal(addVlc.status, 200);
+    const stVlc = await addVlc.json();
+    assert.deepEqual(stVlc.blockedApps, ['vlc.exe']);
+    assert.equal(stVlc.appLabels['vlc.exe'], 'VLC Media Player');
+
+    const addAvro = await fetch(`${base}/api/apps/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exe: 'Avro Keyboard.exe', name: 'Avro Keyboard' })
+    });
+    assert.equal(addAvro.status, 200);
+    const stAvro = await addAvro.json();
+    assert.ok(stAvro.blockedApps.includes('avro keyboard.exe'));
+
+    // 3. Starting a software-only Regular Lockout enforces ONLY that software via Enforcer.killAppFn (does not block websites!)
+    const startAppOnly = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        minutes: 15,
+        customTargets: true,
+        blockedDomains: [],
+        blockedApps: ['vlc.exe'],
+        appLabels: { 'vlc.exe': 'VLC Media Player' }
+      })
+    });
+    assert.equal(startAppOnly.status, 200);
+    const stFocus1 = await startAppOnly.json();
+    assert.equal(stFocus1.active, true);
+    assert.deepEqual(stFocus1.effectiveBlockedDomains, []);
+    assert.deepEqual(stFocus1.effectiveBlockedApps, ['vlc.exe']);
+    assert.ok(killed.includes('vlc.exe'));
+    assert.equal(killed.includes('discord.exe'), false);
+
+    // 4. Anti-weakening merge: starting a second targeted lockout for discord.exe unions vlc.exe + discord.exe
+    const startSecond = await fetch(`${base}/api/focus/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        minutes: 20,
+        customTargets: true,
+        blockedDomains: [],
+        blockedApps: ['discord.exe'],
+        appLabels: { 'discord.exe': 'Discord' }
+      })
+    });
+    assert.equal(startSecond.status, 200);
+    const stFocus2 = await startSecond.json();
+    assert.deepEqual(stFocus2.effectiveBlockedApps.sort(), ['discord.exe', 'vlc.exe']);
+    assert.ok(killed.includes('discord.exe'));
+
+    // 5. Adding a software-targeted Schedule works unlock-free and persists customTargets + blockedApps
+    const schedRes = await fetch(`${base}/api/schedules/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'No Games Study',
+        type: 'weekly',
+        days: [1, 2, 3, 4, 5],
+        start: '10:00',
+        end: '12:00',
+        customTargets: true,
+        blockedDomains: [],
+        blockedApps: ['discord.exe'],
+        appLabels: { 'discord.exe': 'Discord' }
+      })
+    });
+    assert.equal(schedRes.status, 200);
+    const stSched = await schedRes.json();
+    const savedSched = stSched.schedules.find((s) => s.name === 'No Games Study');
+    assert.ok(savedSched);
+    assert.equal(savedSched.customTargets, true);
+    assert.deepEqual(savedSched.blockedApps, ['discord.exe']);
+
+    // 6. Removing software via PUT /api/config requires unlock (401 locked -> 200 unlocked)
+    const rmLocked = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockedApps: [] })
+    });
+    assert.equal(rmLocked.status, 401);
+
+    const loginRes = await (await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'MasterPass!2026' })
+    })).json();
+    const rmUnlocked = await fetch(`${base}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginRes.token}` },
+      body: JSON.stringify({ blockedApps: ['vlc.exe'] })
+    });
+    assert.equal(rmUnlocked.status, 200);
+    assert.deepEqual((await rmUnlocked.json()).blockedApps, ['vlc.exe']);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

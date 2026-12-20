@@ -73,8 +73,35 @@ namespace FocusGuardApp
         private System.Windows.Forms.Timer _pollTimer;
         private System.Windows.Forms.Timer _guardTimer;
         private readonly ExtensionGuard _extensionGuard = new ExtensionGuard();
+        private readonly AppBlockerGuard _appBlockerGuard = new AppBlockerGuard();
+        private int _guardTickCounter;
+        private bool _focusActive;
+        private string[] _effectiveBlockedApps = new string[0];
+        private Dictionary<string, string> _serverAppLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private string _activeScheduleLabel = "";
+        private string _activeEndsAtLabel = "";
+        private List<InstalledSoftware> _installedApps = new List<InstalledSoftware>();
+        private List<InstalledSoftware> _visibleAppMatches = new List<InstalledSoftware>();
         private string[] _knownExtensionIds = new string[0];
         private Thread _showListenerThread;
+
+        private sealed class TargetSelection
+        {
+            public bool CustomTargets;
+            public List<string> Domains = new List<string>();
+            public List<string> Apps = new List<string>();
+            public Dictionary<string, string> AppLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            public TargetSelection Clone()
+            {
+                var copy = new TargetSelection();
+                copy.CustomTargets = CustomTargets;
+                copy.Domains = new List<string>(Domains);
+                copy.Apps = new List<string>(Apps);
+                copy.AppLabels = new Dictionary<string, string>(AppLabels, StringComparer.OrdinalIgnoreCase);
+                return copy;
+            }
+        }
 
         // Top bar & navigation
         private Label _lblVersion;
@@ -142,11 +169,11 @@ namespace FocusGuardApp
         private DateTimePicker _dtpUsageToDate;
         private CheckBox _chkUsageRepeatMonthly;
         private Button _btnAddUsage;
-        private List<string> _regNowDomains = new List<string>();
+        private TargetSelection _regNowTargets = new TargetSelection();
         private Label _lblRegNowSites;
-        private List<string> _regSchedDomains = new List<string>();
+        private TargetSelection _regSchedTargets = new TargetSelection();
         private Label _lblRegSchedSites;
-        private List<string> _usageDomains = new List<string>();
+        private TargetSelection _usageTargets = new TargetSelection();
         private Label _lblUsageSites;
         private Button _btnUsageSites;
 
@@ -165,7 +192,7 @@ namespace FocusGuardApp
         private DateTimePicker _dtpSchedToDate;
         private CheckBox _chkSchedRepeatMonthly;
         private readonly CheckBox[] _chkDays = new CheckBox[7];
-        private List<string> _schedDomains = new List<string>();
+        private TargetSelection _schedTargets = new TargetSelection();
         private Label _lblSchedSites;
         private Button _btnAddSched;
         private Panel _pnlAddSched;
@@ -175,6 +202,15 @@ namespace FocusGuardApp
         private TextBox _txtDomain;
         private Button _btnAddDomain;
         private Button _btnRemoveDomain;
+
+        // Blocked Software / Apps controls
+        private TextBox _txtAppSearch;
+        private Button _btnAddApp;
+        private Button _btnRefreshApps;
+        private Label _lblAppSearchHint;
+        private ListBox _lstAppMatches;
+        private ListBox _lstBlockedApps;
+        private Button _btnRemoveApp;
 
         // YouTube controls
         private CheckBox _chkYtEdu;
@@ -295,6 +331,7 @@ namespace FocusGuardApp
             BuildTrayIcon();
             SelectView("overview");
             UpdateAuthControls();
+            RefreshInstalledSoftwareCatalog();
 
             SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -343,6 +380,34 @@ namespace FocusGuardApp
             }
             bool extGuardActive = _protectionEnabled && !_api.IsUnlocked;
             _extensionGuard.TickAsync(extGuardActive, _knownExtensionIds, OnExtensionTamperBlocked);
+            _guardTickCounter++;
+            if ((_guardTickCounter % 2) == 0 && _focusActive && _effectiveBlockedApps.Length > 0)
+            {
+                _appBlockerGuard.TickAsync(
+                    _focusActive,
+                    _effectiveBlockedApps,
+                    _serverAppLabels,
+                    _activeScheduleLabel,
+                    _activeEndsAtLabel,
+                    OnBlockedAppClosed
+                );
+            }
+        }
+
+        private void OnBlockedAppClosed(string title, string message)
+        {
+            SafeUi(delegate
+            {
+                try
+                {
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.ShowBalloonTip(3500, title, message, ToolTipIcon.Warning);
+                    }
+                }
+                catch { }
+                ShowBanner(message, true);
+            });
         }
 
         private void OnExtensionTamperBlocked(string title, string message)
@@ -557,6 +622,7 @@ namespace FocusGuardApp
             AddNavButton(navFlow, "lockouts", "Lockouts");
             AddNavButton(navFlow, "schedules", "Schedules");
             AddNavButton(navFlow, "websites", "Blocked Sites");
+            AddNavButton(navFlow, "apps", "Blocked Software");
             AddNavButton(navFlow, "youtube", "YouTube Study");
             AddNavButton(navFlow, "shield", "Shield & System");
             navRail.Controls.Add(navFlow);
@@ -567,6 +633,7 @@ namespace FocusGuardApp
             _views["lockouts"] = BuildLockoutsView();
             _views["schedules"] = BuildSchedulesView();
             _views["websites"] = BuildWebsitesView();
+            _views["apps"] = BuildAppsView();
             _views["youtube"] = BuildYoutubeView();
             _views["shield"] = BuildShieldView();
 
@@ -809,16 +876,16 @@ namespace FocusGuardApp
             };
             var b25 = MakeButton("25m", SubBg, TextPrimary, 66, 30);
             b25.Location = new Point(0, 2);
-            b25.Click += delegate { StartQuickFocusWithDomains(25, _regNowDomains); };
+            b25.Click += delegate { StartQuickFocusWithTargets(25, _regNowTargets); };
             var b50 = MakeButton("50m", SubBg, TextPrimary, 66, 30);
             b50.Location = new Point(72, 2);
-            b50.Click += delegate { StartQuickFocusWithDomains(50, _regNowDomains); };
+            b50.Click += delegate { StartQuickFocusWithTargets(50, _regNowTargets); };
             var b2h = MakeButton("2h", SubBg, TextPrimary, 66, 30);
             b2h.Location = new Point(144, 2);
-            b2h.Click += delegate { StartQuickFocusWithDomains(120, _regNowDomains); };
+            b2h.Click += delegate { StartQuickFocusWithTargets(120, _regNowTargets); };
             var b4h = MakeButton("4h", SubBg, TextPrimary, 66, 30);
             b4h.Location = new Point(216, 2);
-            b4h.Click += delegate { StartQuickFocusWithDomains(240, _regNowDomains); };
+            b4h.Click += delegate { StartQuickFocusWithTargets(240, _regNowTargets); };
 
             _btnStopLockoutTab = MakeButton("Stop Active Lockout Early", Red, Color.White, 194, 30);
             _btnStopLockoutTab.Location = new Point(532, 2);
@@ -853,18 +920,18 @@ namespace FocusGuardApp
             btnStartUntil.Location = new Point(288, 115);
             btnStartUntil.Click += delegate { StartUntilTimeLockout(); };
 
-            var btnPickRegNowSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            var btnPickRegNowSites = MakeButton("Select Sites & Software...", SubBg, TealBright, 182, 30);
             btnPickRegNowSites.Location = new Point(0, 158);
             btnPickRegNowSites.Click += delegate
             {
-                var picked = ShowWebsitePickerDialog("Regular Lockout — Target Websites", _regNowDomains);
+                var picked = ShowTargetPickerDialog("Regular Lockout — Target Websites & Software", _regNowTargets);
                 if (picked != null)
                 {
-                    _regNowDomains = picked;
-                    _lblRegNowSites.Text = FormatTargetSitesSummary(_regNowDomains);
+                    _regNowTargets = picked;
+                    _lblRegNowSites.Text = FormatTargetSummary(_regNowTargets);
                 }
             };
-            _lblRegNowSites = MakeMuted(FormatTargetSitesSummary(_regNowDomains), 158, 164, 560);
+            _lblRegNowSites = MakeMuted(FormatTargetSummary(_regNowTargets), 192, 164, 526);
             _lblRegNowSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             _pnlRegNow.Controls.AddRange(new Control[] {
@@ -973,18 +1040,18 @@ namespace FocusGuardApp
             };
             _pnlRegDates.Controls.AddRange(new Control[] { _dtpRegFromDate, _dtpRegToDate, _chkRegRepeatMonthly });
 
-            var btnPickRegSchedSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            var btnPickRegSchedSites = MakeButton("Select Sites & Software...", SubBg, TealBright, 182, 30);
             btnPickRegSchedSites.Location = new Point(0, 166);
             btnPickRegSchedSites.Click += delegate
             {
-                var picked = ShowWebsitePickerDialog("Scheduled Lockout — Target Websites", _regSchedDomains);
+                var picked = ShowTargetPickerDialog("Scheduled Lockout — Target Websites & Software", _regSchedTargets);
                 if (picked != null)
                 {
-                    _regSchedDomains = picked;
-                    _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
+                    _regSchedTargets = picked;
+                    _lblRegSchedSites.Text = FormatTargetSummary(_regSchedTargets);
                 }
             };
-            _lblRegSchedSites = MakeMuted(FormatTargetSitesSummary(_regSchedDomains), 158, 172, 560);
+            _lblRegSchedSites = MakeMuted(FormatTargetSummary(_regSchedTargets), 192, 172, 526);
             _lblRegSchedSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             var btnSaveRegSched = MakeButton("Add Regular Lockout Schedule", Teal, Color.White, 232, 34);
@@ -1004,13 +1071,13 @@ namespace FocusGuardApp
             // Card 2: Usage-Based Lockouts (Screen-Time Auto Lockout with Weekdays / Monthday Range)
             _cardUsage = MakeCard(760, 468);
             _cardUsage.Controls.Add(MakeHeading("Usage-Based Lockouts (Screen-Time Auto Lock)", 16, 12));
-            var lblUsageSub = MakeMuted("Automatically lock out when Distracting Sites or All Browsers exceed your limit on Every Day, Weekdays, or Monthday / Date Range.", 16, 40, 720);
+            var lblUsageSub = MakeMuted("Automatically lock out when Distracting Sites & Software or All Browsers exceed your limit on Every Day, Weekdays, or Monthday / Date Range.", 16, 40, 720);
             lblUsageSub.Height = 32;
             lblUsageSub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             _lblTodayUsage = new Label
             {
-                Text = "Today's Usage  —  Distracting Sites: 0m   |   All Browsers: 0m",
+                Text = "Today's Usage  —  Distracting Sites & Software: 0m   |   All Browsers: 0m",
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                 ForeColor = TealBright,
                 BackColor = SubBg,
@@ -1036,29 +1103,29 @@ namespace FocusGuardApp
             _cardUsage.Controls.Add(MakeFieldLabel("Add Usage-Based Lockout", 16, 286));
 
             _cardUsage.Controls.Add(MakeFieldLabel("Rule Name", 16, 312));
-            _txtUsageName = MakeTextBox(16, 334, 180, "");
+            _txtUsageName = MakeTextBox(16, 334, 158, "");
 
-            _cardUsage.Controls.Add(MakeFieldLabel("Track", 206, 312));
+            _cardUsage.Controls.Add(MakeFieldLabel("Track", 184, 312));
             _cboUsageScope = new ComboBox
             {
-                Location = new Point(206, 334),
-                Width = 148,
+                Location = new Point(184, 334),
+                Width = 192,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = SubBg,
                 ForeColor = TextPrimary
             };
-            _cboUsageScope.Items.AddRange(new object[] { "Distracting Sites", "All Browsers" });
+            _cboUsageScope.Items.AddRange(new object[] { "Distracting Sites & Software", "All Browsers" });
             _cboUsageScope.SelectedIndex = 0;
 
-            _cardUsage.Controls.Add(MakeFieldLabel("Limit (min)", 364, 312));
-            _numUsageLimit = MakeNumeric(364, 334, 70, 1, 1440, 30);
+            _cardUsage.Controls.Add(MakeFieldLabel("Limit (min)", 386, 312));
+            _numUsageLimit = MakeNumeric(386, 334, 66, 1, 1440, 30);
 
-            _cardUsage.Controls.Add(MakeFieldLabel("Within Window", 444, 312));
+            _cardUsage.Controls.Add(MakeFieldLabel("Within Window", 462, 312));
             _cboUsageWindow = new ComboBox
             {
-                Location = new Point(444, 334),
-                Width = 142,
+                Location = new Point(462, 334),
+                Width = 136,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = SubBg,
@@ -1072,8 +1139,8 @@ namespace FocusGuardApp
             });
             _cboUsageWindow.SelectedIndex = 3;
 
-            _cardUsage.Controls.Add(MakeFieldLabel("Lock For (min)", 596, 312));
-            _numUsageLockMin = MakeNumeric(596, 334, 76, 1, 1440, 60);
+            _cardUsage.Controls.Add(MakeFieldLabel("Lock For (min)", 608, 312));
+            _numUsageLockMin = MakeNumeric(608, 334, 76, 1, 1440, 60);
 
             _cardUsage.Controls.Add(MakeFieldLabel("Active On:", 16, 372));
             _radUsageAlways = new RadioButton
@@ -1165,18 +1232,18 @@ namespace FocusGuardApp
             };
             _pnlUsageDates.Controls.AddRange(new Control[] { _dtpUsageFromDate, _dtpUsageToDate, _chkUsageRepeatMonthly });
 
-            _btnUsageSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            _btnUsageSites = MakeButton("Select Sites & Software...", SubBg, TealBright, 182, 30);
             _btnUsageSites.Location = new Point(16, 404);
             _btnUsageSites.Click += delegate
             {
-                var picked = ShowWebsitePickerDialog("Usage-Based Lockout — Target Websites", _usageDomains);
+                var picked = ShowTargetPickerDialog("Usage-Based Lockout — Target Websites & Software", _usageTargets);
                 if (picked != null)
                 {
-                    _usageDomains = picked;
-                    _lblUsageSites.Text = FormatTargetSitesSummary(_usageDomains);
+                    _usageTargets = picked;
+                    _lblUsageSites.Text = FormatTargetSummary(_usageTargets);
                 }
             };
-            _lblUsageSites = MakeMuted(FormatTargetSitesSummary(_usageDomains), 174, 410, 560);
+            _lblUsageSites = MakeMuted(FormatTargetSummary(_usageTargets), 208, 410, 526);
             _lblUsageSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             _btnAddUsage = MakeButton("Add Usage Lockout", Teal, Color.White, 174, 32);
@@ -1230,7 +1297,7 @@ namespace FocusGuardApp
                 else if (uDates) sitesY = _pnlUsageDates.Bottom + 10;
 
                 if (_btnUsageSites != null) _btnUsageSites.Location = new Point(16, sitesY);
-                if (_lblUsageSites != null) _lblUsageSites.Location = new Point(174, sitesY + 6);
+                if (_lblUsageSites != null) _lblUsageSites.Location = new Point(208, sitesY + 6);
 
                 _btnAddUsage.Location = new Point(16, sitesY + 40);
                 int usageH = _btnAddUsage.Bottom + 16;
@@ -1372,18 +1439,18 @@ namespace FocusGuardApp
             };
             _pnlSchedDates.Controls.AddRange(new Control[] { _dtpSchedFromDate, _dtpSchedToDate, _chkSchedRepeatMonthly });
 
-            var btnPickSchedSites = MakeButton("Select Websites...", SubBg, TealBright, 148, 30);
+            var btnPickSchedSites = MakeButton("Select Sites & Software...", SubBg, TealBright, 182, 30);
             btnPickSchedSites.Location = new Point(16, 180);
             btnPickSchedSites.Click += delegate
             {
-                var picked = ShowWebsitePickerDialog("Schedule — Target Websites", _schedDomains);
+                var picked = ShowTargetPickerDialog("Schedule — Target Websites & Software", _schedTargets);
                 if (picked != null)
                 {
-                    _schedDomains = picked;
-                    _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
+                    _schedTargets = picked;
+                    _lblSchedSites.Text = FormatTargetSummary(_schedTargets);
                 }
             };
-            _lblSchedSites = MakeMuted(FormatTargetSitesSummary(_schedDomains), 174, 186, 580);
+            _lblSchedSites = MakeMuted(FormatTargetSummary(_schedTargets), 208, 186, 546);
             _lblSchedSites.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             _btnAddSched = MakeButton("Add Schedule", Teal, Color.White, 150, 34);
@@ -1430,6 +1497,145 @@ namespace FocusGuardApp
             _lstDomains.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             panel.Controls.AddRange(new Control[] { _txtDomain, _btnAddDomain, _btnRemoveDomain, _lstDomains });
             return panel;
+        }
+
+        private Panel BuildAppsView()
+        {
+            var panel = new Panel { Size = new Size(780, 590) };
+            panel.Controls.Add(MakeHeading("Blocked PC Software / Apps", 0, 0));
+            var sub = MakeMuted("Type a full or partial software name (e.g. \"vlc\", \"dis\", \"studio\", \"game.exe\") to find installed Windows software and block it during Lockouts & Schedules.", 0, 28, 780);
+            sub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            panel.Controls.Add(sub);
+
+            _txtAppSearch = MakeTextBox(0, 62, 526, "");
+            _txtAppSearch.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _txtAppSearch.TextChanged += delegate { RenderAppSearchMatches(); };
+            _txtAppSearch.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    AddSelectedApp();
+                }
+            };
+
+            _btnAddApp = MakeButton("+ Block Selected", Teal, Color.White, 142, 32);
+            _btnAddApp.Location = new Point(536, 60);
+            _btnAddApp.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnAddApp.Click += delegate { AddSelectedApp(); };
+
+            _btnRefreshApps = MakeButton("Refresh", SubBg, TextPrimary, 92, 32);
+            _btnRefreshApps.Location = new Point(688, 60);
+            _btnRefreshApps.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnRefreshApps.Click += delegate { RefreshInstalledSoftwareCatalog(); };
+
+            _lblAppSearchHint = MakeMuted("Scanning installed PC software...", 0, 98, 780);
+            _lblAppSearchHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            _lstAppMatches = MakeListBox(0, 124, 780, 200);
+            _lstAppMatches.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _lstAppMatches.DoubleClick += delegate { AddSelectedApp(); };
+
+            var lblBlockedHead = MakeFieldLabel("Configured Blocked Software / Apps", 0, 336);
+            _btnRemoveApp = MakeButton("Remove Selected", Red, Color.White, 150, 28);
+            _btnRemoveApp.Location = new Point(630, 331);
+            _btnRemoveApp.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnRemoveApp.Click += delegate { RemoveSelectedApp(); };
+
+            _lstBlockedApps = MakeListBox(0, 366, 780, 220);
+            _lstBlockedApps.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            panel.Controls.AddRange(new Control[] {
+                _txtAppSearch, _btnAddApp, _btnRefreshApps, _lblAppSearchHint,
+                _lstAppMatches, lblBlockedHead, _btnRemoveApp, _lstBlockedApps
+            });
+            return panel;
+        }
+
+        private void RefreshInstalledSoftwareCatalog()
+        {
+            if (_lblAppSearchHint != null) _lblAppSearchHint.Text = "Scanning installed PC software...";
+            AppCatalog.RefreshAsync(delegate(List<InstalledSoftware> apps)
+            {
+                SafeUi(delegate
+                {
+                    _installedApps = apps ?? new List<InstalledSoftware>();
+                    RenderAppSearchMatches();
+                });
+            });
+        }
+
+        private void RenderAppSearchMatches()
+        {
+            if (_lstAppMatches == null) return;
+            var configured = _status != null ? GetStringList(_status, "blockedApps") : new List<string>();
+            string q = _txtAppSearch != null ? _txtAppSearch.Text.Trim() : "";
+            _visibleAppMatches = AppCatalog.FilterSuggestions(_installedApps, q, configured, 80);
+
+            _lstAppMatches.BeginUpdate();
+            _lstAppMatches.Items.Clear();
+            for (int i = 0; i < _visibleAppMatches.Count; i++)
+            {
+                _lstAppMatches.Items.Add(_visibleAppMatches[i].DisplayLabel);
+            }
+            if (_lstAppMatches.Items.Count > 0) _lstAppMatches.SelectedIndex = 0;
+            _lstAppMatches.EndUpdate();
+
+            if (_lblAppSearchHint != null)
+            {
+                if (_installedApps.Count == 0)
+                {
+                    _lblAppSearchHint.Text = "Scanning installed PC software... (you can also type any .exe filename directly)";
+                }
+                else if (string.IsNullOrEmpty(q))
+                {
+                    _lblAppSearchHint.Text = string.Format("Installed PC Software ({0} found) — type any partial name to filter, or double-click to block:", _installedApps.Count);
+                }
+                else if (_visibleAppMatches.Count == 0)
+                {
+                    _lblAppSearchHint.Text = "No installed software matched \"" + q + "\" — type an exact .exe filename (e.g. mygame.exe) and click + Block Selected.";
+                }
+                else
+                {
+                    _lblAppSearchHint.Text = string.Format("Matching Software ({0} shown) — press Enter or double-click to add:", _visibleAppMatches.Count);
+                }
+            }
+        }
+
+        private void AddSelectedApp()
+        {
+            InstalledSoftware chosen = null;
+            if (_lstAppMatches != null && _lstAppMatches.SelectedIndex >= 0 && _lstAppMatches.SelectedIndex < _visibleAppMatches.Count)
+            {
+                chosen = _visibleAppMatches[_lstAppMatches.SelectedIndex];
+            }
+            else if (_txtAppSearch != null && !string.IsNullOrWhiteSpace(_txtAppSearch.Text))
+            {
+                var configured = _status != null ? GetStringList(_status, "blockedApps") : new List<string>();
+                chosen = AppCatalog.ResolveInput(_txtAppSearch.Text, _installedApps, configured);
+            }
+            if (chosen == null)
+            {
+                ShowBanner("Select a matching software from the list or type a valid .exe filename (Windows system processes cannot be blocked).", true);
+                return;
+            }
+            if (_txtAppSearch != null) _txtAppSearch.Text = "";
+            string exe = chosen.ExeName;
+            string name = chosen.Name;
+            RunApiAction("Adding blocked software...", delegate { return _api.AddApp(exe, name); },
+                "Blocked software added: " + chosen.DisplayLabel);
+        }
+
+        private void RemoveSelectedApp()
+        {
+            if (_lstBlockedApps == null) return;
+            int idx = _lstBlockedApps.SelectedIndex;
+            var list = GetStringList(_status, "blockedApps");
+            if (idx < 0 || idx >= list.Count) return;
+            list.RemoveAt(idx);
+            var patch = new Dictionary<string, object>();
+            patch["blockedApps"] = list;
+            RunApiAction("Removing blocked software...", delegate { return _api.PutConfig(patch); }, "Software removed from blocklist.");
         }
 
         private Panel BuildYoutubeView()
@@ -1948,32 +2154,71 @@ namespace FocusGuardApp
 
         private void StartQuickFocus(int minutes)
         {
-            StartQuickFocusWithDomains(minutes, null);
+            StartQuickFocusWithTargets(minutes, null);
         }
 
-        private void StartQuickFocusWithDomains(int minutes, List<string> domains)
+        private void StartQuickFocusWithTargets(int minutes, TargetSelection targets)
         {
-            var copy = domains != null ? new List<string>(domains) : null;
-            string scopeTxt = (copy != null && copy.Count > 0)
-                ? string.Format(" ({0} site{1})", copy.Count, copy.Count == 1 ? "" : "s")
-                : "";
-            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocus(minutes, copy); },
+            bool custom = targets != null && targets.CustomTargets && (targets.Domains.Count > 0 || targets.Apps.Count > 0);
+            var doms = custom ? new List<string>(targets.Domains) : null;
+            var apps = custom ? new List<string>(targets.Apps) : null;
+            var labels = custom ? new Dictionary<string, string>(targets.AppLabels, StringComparer.OrdinalIgnoreCase) : null;
+            string scopeTxt = custom ? (" (" + FormatTargetCounts(doms.Count, apps.Count) + ")") : "";
+            RunApiAction("Starting Regular Lockout...",
+                delegate { return _api.StartFocus(minutes, custom, doms, apps, labels); },
                 string.Format("Regular Lockout active for {0} minutes{1}.", minutes, scopeTxt));
         }
 
-        private static string FormatTargetSitesSummary(List<string> domains)
+        private static string FormatTargetCounts(int domainCount, int appCount)
         {
-            if (domains == null || domains.Count == 0) return "Sites: All Blocked Sites";
-            if (domains.Count <= 2) return "Sites: " + string.Join(", ", domains.ToArray());
-            return string.Format("Sites: {0}, {1} (+{2} more)", domains[0], domains[1], domains.Count - 2);
+            var parts = new List<string>();
+            if (domainCount > 0) parts.Add(string.Format("{0} site{1}", domainCount, domainCount == 1 ? "" : "s"));
+            if (appCount > 0) parts.Add(string.Format("{0} software", appCount));
+            return string.Join(" + ", parts.ToArray());
         }
 
-        private static string FormatRuleSitesBadge(Dictionary<string, object> rule)
+        private string FormatTargetSummary(TargetSelection sel)
+        {
+            if (sel == null || !sel.CustomTargets || (sel.Domains.Count == 0 && sel.Apps.Count == 0))
+            {
+                return "Targets: All Blocked Sites & Software";
+            }
+            var parts = new List<string>();
+            if (sel.Apps.Count > 0)
+            {
+                string firstApp = AppCatalog.ResolveDisplayName(sel.Apps[0], sel.AppLabels.Count > 0 ? sel.AppLabels : _serverAppLabels);
+                if (sel.Apps.Count == 1) parts.Add("Software: " + firstApp);
+                else parts.Add(string.Format("Software: {0} (+{1})", firstApp, sel.Apps.Count - 1));
+            }
+            if (sel.Domains.Count > 0)
+            {
+                if (sel.Domains.Count == 1) parts.Add("Sites: " + sel.Domains[0]);
+                else parts.Add(string.Format("Sites: {0} (+{1})", sel.Domains[0], sel.Domains.Count - 1));
+            }
+            return string.Join("  |  ", parts.ToArray());
+        }
+
+        private string FormatRuleTargetsBadge(Dictionary<string, object> rule)
         {
             var domains = GetStringList(rule, "blockedDomains");
-            if (domains.Count == 0) return "All Sites";
-            if (domains.Count <= 2) return string.Join(", ", domains.ToArray());
-            return string.Format("{0}, {1} (+{2})", domains[0], domains[1], domains.Count - 2);
+            var apps = GetStringList(rule, "blockedApps");
+            bool custom = rule.ContainsKey("customTargets")
+                ? GetBool(rule, "customTargets")
+                : (domains.Count > 0 || apps.Count > 0);
+            if (!custom || (domains.Count == 0 && apps.Count == 0)) return "All Sites & Software";
+
+            var parts = new List<string>();
+            if (apps.Count > 0)
+            {
+                string firstApp = AppCatalog.ResolveDisplayName(apps[0], _serverAppLabels);
+                parts.Add(apps.Count == 1 ? ("App: " + firstApp) : string.Format("Apps: {0} (+{1})", firstApp, apps.Count - 1));
+            }
+            if (domains.Count > 0)
+            {
+                if (domains.Count == 1) parts.Add(domains[0]);
+                else parts.Add(string.Format("{0} (+{1})", domains[0], domains.Count - 1));
+            }
+            return string.Join(" + ", parts.ToArray());
         }
 
         private static string NormalizeDomainInput(string raw)
@@ -1990,29 +2235,77 @@ namespace FocusGuardApp
             return s;
         }
 
-        private List<string> ShowWebsitePickerDialog(string title, List<string> currentSelection)
+        private sealed class PickerAppItem
         {
-            var preselected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly string ExeName;
+            public readonly string DisplayName;
+            public PickerAppItem(string exeName, string displayName)
+            {
+                ExeName = exeName;
+                DisplayName = displayName;
+            }
+            public override string ToString()
+            {
+                if (string.IsNullOrEmpty(DisplayName) || string.Equals(DisplayName, ExeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ExeName;
+                }
+                return DisplayName + "  (" + ExeName + ")";
+            }
+        }
+
+        private TargetSelection ShowTargetPickerDialog(string title, TargetSelection currentSelection)
+        {
+            var preDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var preApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var localLabels = new Dictionary<string, string>(_serverAppLabels, StringComparer.OrdinalIgnoreCase);
+
             if (currentSelection != null)
             {
-                for (int i = 0; i < currentSelection.Count; i++)
+                foreach (var kv in currentSelection.AppLabels) localLabels[kv.Key] = kv.Value;
+                for (int i = 0; i < currentSelection.Domains.Count; i++)
                 {
-                    string d = NormalizeDomainInput(currentSelection[i]);
-                    if (!string.IsNullOrEmpty(d)) preselected.Add(d);
+                    string d = NormalizeDomainInput(currentSelection.Domains[i]);
+                    if (!string.IsNullOrEmpty(d)) preDomains.Add(d);
+                }
+                for (int i = 0; i < currentSelection.Apps.Count; i++)
+                {
+                    string a = AppCatalog.NormalizeBlockableExe(currentSelection.Apps[i]);
+                    if (!string.IsNullOrEmpty(a)) preApps.Add(a);
                 }
             }
 
-            var allItems = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var globalList = GetStringList(_status, "blockedDomains");
-            for (int i = 0; i < globalList.Count; i++)
+            var allDomains = new List<string>();
+            var seenDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var globalDomains = GetStringList(_status, "blockedDomains");
+            for (int i = 0; i < globalDomains.Count; i++)
             {
-                if (seen.Add(globalList[i])) allItems.Add(globalList[i]);
+                if (seenDomains.Add(globalDomains[i])) allDomains.Add(globalDomains[i]);
             }
-            foreach (string extra in preselected)
+            foreach (string extra in preDomains)
             {
-                if (seen.Add(extra)) allItems.Add(extra);
+                if (seenDomains.Add(extra)) allDomains.Add(extra);
             }
+
+            var allApps = new List<string>();
+            var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var globalApps = GetStringList(_status, "blockedApps");
+            for (int i = 0; i < globalApps.Count; i++)
+            {
+                string a = AppCatalog.NormalizeBlockableExe(globalApps[i]);
+                if (!string.IsNullOrEmpty(a) && seenApps.Add(a)) allApps.Add(a);
+            }
+            foreach (string extra in preApps)
+            {
+                if (seenApps.Add(extra)) allApps.Add(extra);
+            }
+
+            List<InstalledSoftware> catalog = _installedApps.Count > 0 ? new List<InstalledSoftware>(_installedApps) : AppCatalog.GetCached();
+            if (catalog.Count == 0)
+            {
+                RefreshInstalledSoftwareCatalog();
+            }
+            bool initiallyCustom = currentSelection != null && currentSelection.CustomTargets && (preDomains.Count > 0 || preApps.Count > 0);
 
             using (var dlg = new Form())
             {
@@ -2022,109 +2315,235 @@ namespace FocusGuardApp
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
                 dlg.ShowInTaskbar = false;
-                dlg.ClientSize = new Size(460, 440);
+                dlg.ClientSize = new Size(780, 534);
                 dlg.BackColor = BgDark;
                 dlg.ForeColor = TextPrimary;
                 dlg.Font = new Font("Segoe UI", 9.5f);
                 try { int useDark = 1; DwmSetWindowAttribute(dlg.Handle, 20, ref useDark, sizeof(int)); } catch { }
 
-                var lblHead = MakeHeading(title, 18, 14);
+                var lblHead = MakeHeading(title, 18, 12);
                 var radAll = new RadioButton
                 {
-                    Text = "Block ALL Configured Websites (Default)",
-                    Checked = preselected.Count == 0,
+                    Text = "Block ALL Configured Websites & Software / Apps (Default)",
+                    Checked = !initiallyCustom,
                     AutoSize = true,
                     UseMnemonic = false,
                     ForeColor = TextPrimary,
-                    Location = new Point(18, 46)
+                    Location = new Point(18, 44)
                 };
                 var radSel = new RadioButton
                 {
-                    Text = "Block ONLY Selected Websites below",
-                    Checked = preselected.Count > 0,
+                    Text = "Block ONLY Selected Websites & Software / Apps below",
+                    Checked = initiallyCustom,
                     AutoSize = true,
                     UseMnemonic = false,
                     ForeColor = TextPrimary,
-                    Location = new Point(18, 72)
+                    Location = new Point(18, 70)
                 };
 
-                var clb = new CheckedListBox
+                // Left column: Websites
+                var lblSitesCol = MakeFieldLabel("Websites", 18, 102);
+                var clbSites = new CheckedListBox
                 {
-                    Location = new Point(18, 102),
-                    Size = new Size(424, 198),
+                    Location = new Point(18, 126),
+                    Size = new Size(340, 274),
                     BackColor = SubBg,
                     ForeColor = TextPrimary,
                     BorderStyle = BorderStyle.FixedSingle,
                     CheckOnClick = true
                 };
-                for (int i = 0; i < allItems.Count; i++)
+                for (int i = 0; i < allDomains.Count; i++)
                 {
-                    clb.Items.Add(allItems[i], preselected.Contains(allItems[i]));
+                    clbSites.Items.Add(allDomains[i], preDomains.Contains(allDomains[i]));
                 }
+                clbSites.ItemCheck += delegate { radSel.Checked = true; };
 
-                var btnAll = MakeButton("Select All", SubBg, TextPrimary, 92, 26);
-                btnAll.Location = new Point(18, 306);
-                btnAll.Click += delegate
+                var btnSitesAll = MakeButton("Select All", SubBg, TextPrimary, 92, 26);
+                btnSitesAll.Location = new Point(18, 406);
+                btnSitesAll.Click += delegate
                 {
                     radSel.Checked = true;
-                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, true);
+                    for (int i = 0; i < clbSites.Items.Count; i++) clbSites.SetItemChecked(i, true);
                 };
 
-                var btnClear = MakeButton("Clear", SubBg, TextPrimary, 76, 26);
-                btnClear.Location = new Point(116, 306);
-                btnClear.Click += delegate
+                var btnSitesClear = MakeButton("Clear", SubBg, TextPrimary, 76, 26);
+                btnSitesClear.Location = new Point(116, 406);
+                btnSitesClear.Click += delegate
                 {
-                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, false);
+                    for (int i = 0; i < clbSites.Items.Count; i++) clbSites.SetItemChecked(i, false);
                 };
 
-                var txtCustom = MakeTextBox(18, 342, 316, "");
+                var txtCustomSite = MakeTextBox(18, 442, 232, "");
                 var btnAddSite = MakeButton("+ Add Site", Teal, Color.White, 100, 28);
-                btnAddSite.Location = new Point(342, 340);
+                btnAddSite.Location = new Point(258, 440);
                 btnAddSite.Click += delegate
                 {
-                    string clean = NormalizeDomainInput(txtCustom.Text);
+                    string clean = NormalizeDomainInput(txtCustomSite.Text);
                     if (string.IsNullOrEmpty(clean))
                     {
                         MessageBox.Show(dlg, "Enter a valid website domain (e.g. reddit.com).", "Invalid Website", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     int existingIdx = -1;
-                    for (int i = 0; i < clb.Items.Count; i++)
+                    for (int i = 0; i < clbSites.Items.Count; i++)
                     {
-                        if (string.Equals(clb.Items[i].ToString(), clean, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(clbSites.Items[i].ToString(), clean, StringComparison.OrdinalIgnoreCase))
                         {
                             existingIdx = i;
                             break;
                         }
                     }
-                    if (existingIdx >= 0) clb.SetItemChecked(existingIdx, true);
-                    else clb.Items.Add(clean, true);
+                    if (existingIdx >= 0) clbSites.SetItemChecked(existingIdx, true);
+                    else clbSites.Items.Add(clean, true);
                     radSel.Checked = true;
-                    txtCustom.Text = "";
+                    txtCustomSite.Text = "";
                 };
 
-                EventHandler syncPicker = delegate
+                // Right column: Installed PC Software / Apps (Live partial-name search)
+                var lblAppsCol = MakeFieldLabel("PC Software / Apps (Search Installed)", 378, 102);
+                var txtAppQuery = MakeTextBox(378, 126, 224, "");
+                var btnSelectMatch = MakeButton("+ Select", Teal, Color.White, 78, 28);
+                btnSelectMatch.Location = new Point(608, 124);
+                var btnRefreshCat = MakeButton("Refresh", SubBg, TextPrimary, 70, 28);
+                btnRefreshCat.Location = new Point(692, 124);
+
+                var lstMatches = MakeListBox(378, 158, 384, 128);
+                var lblSelApps = MakeFieldLabel("Selected / Configured Software", 378, 294);
+                var clbApps = new CheckedListBox
                 {
-                    bool selMode = radSel.Checked;
-                    clb.Enabled = selMode;
-                    btnAll.Enabled = selMode;
-                    btnClear.Enabled = selMode;
+                    Location = new Point(378, 318),
+                    Size = new Size(384, 150),
+                    BackColor = SubBg,
+                    ForeColor = TextPrimary,
+                    BorderStyle = BorderStyle.FixedSingle,
+                    CheckOnClick = true
                 };
-                radAll.CheckedChanged += syncPicker;
-                radSel.CheckedChanged += syncPicker;
-                syncPicker(null, EventArgs.Empty);
+                for (int i = 0; i < allApps.Count; i++)
+                {
+                    string exe = allApps[i];
+                    string name = AppCatalog.ResolveDisplayName(exe, localLabels);
+                    localLabels[exe] = name;
+                    clbApps.Items.Add(new PickerAppItem(exe, name), preApps.Contains(exe));
+                }
+                clbApps.ItemCheck += delegate { radSel.Checked = true; };
+
+                var currentMatches = new List<InstalledSoftware>();
+                MethodInvoker populateMatches = delegate
+                {
+                    string q = txtAppQuery.Text.Trim();
+                    currentMatches.Clear();
+                    var found = AppCatalog.FilterSuggestions(catalog, q, null, 60);
+                    currentMatches.AddRange(found);
+                    lstMatches.BeginUpdate();
+                    lstMatches.Items.Clear();
+                    for (int i = 0; i < currentMatches.Count; i++)
+                    {
+                        lstMatches.Items.Add(currentMatches[i].DisplayLabel);
+                    }
+                    if (lstMatches.Items.Count > 0) lstMatches.SelectedIndex = 0;
+                    lstMatches.EndUpdate();
+                };
+
+                Action<InstalledSoftware> checkOrAddApp = delegate(InstalledSoftware sw)
+                {
+                    if (sw == null) return;
+                    localLabels[sw.ExeName] = sw.Name;
+                    int foundIdx = -1;
+                    for (int i = 0; i < clbApps.Items.Count; i++)
+                    {
+                        var pi = clbApps.Items[i] as PickerAppItem;
+                        if (pi != null && string.Equals(pi.ExeName, sw.ExeName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            foundIdx = i;
+                            break;
+                        }
+                    }
+                    if (foundIdx >= 0) clbApps.SetItemChecked(foundIdx, true);
+                    else clbApps.Items.Add(new PickerAppItem(sw.ExeName, sw.Name), true);
+                    radSel.Checked = true;
+                };
+
+                MethodInvoker addCurrentAppQuery = delegate
+                {
+                    InstalledSoftware chosen = null;
+                    if (lstMatches.SelectedIndex >= 0 && lstMatches.SelectedIndex < currentMatches.Count)
+                    {
+                        chosen = currentMatches[lstMatches.SelectedIndex];
+                    }
+                    else if (!string.IsNullOrWhiteSpace(txtAppQuery.Text))
+                    {
+                        chosen = AppCatalog.ResolveInput(txtAppQuery.Text, catalog, null);
+                    }
+                    if (chosen == null)
+                    {
+                        MessageBox.Show(dlg, "Pick a matching installed software or type a valid .exe filename (Windows system processes cannot be blocked).", "Software Not Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    checkOrAddApp(chosen);
+                    txtAppQuery.Text = "";
+                };
+
+                txtAppQuery.TextChanged += delegate
+                {
+                    if (!string.IsNullOrWhiteSpace(txtAppQuery.Text)) radSel.Checked = true;
+                    populateMatches();
+                };
+                txtAppQuery.KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Enter)
+                    {
+                        e.SuppressKeyPress = true;
+                        addCurrentAppQuery();
+                    }
+                };
+                lstMatches.DoubleClick += delegate { addCurrentAppQuery(); };
+                btnSelectMatch.Click += delegate { addCurrentAppQuery(); };
+                btnRefreshCat.Click += delegate
+                {
+                    btnRefreshCat.Enabled = false;
+                    AppCatalog.RefreshAsync(delegate(List<InstalledSoftware> refreshed)
+                    {
+                        SafeUi(delegate { _installedApps = refreshed ?? new List<InstalledSoftware>(); });
+                        if (!dlg.IsDisposed && dlg.IsHandleCreated)
+                        {
+                            dlg.BeginInvoke((MethodInvoker)delegate
+                            {
+                                catalog = refreshed ?? new List<InstalledSoftware>();
+                                btnRefreshCat.Enabled = true;
+                                populateMatches();
+                            });
+                        }
+                    });
+                };
+
+                populateMatches();
+                if (catalog.Count == 0)
+                {
+                    AppCatalog.RefreshAsync(delegate(List<InstalledSoftware> refreshed)
+                    {
+                        SafeUi(delegate { _installedApps = refreshed ?? new List<InstalledSoftware>(); });
+                        if (!dlg.IsDisposed && dlg.IsHandleCreated)
+                        {
+                            dlg.BeginInvoke((MethodInvoker)delegate
+                            {
+                                catalog = refreshed ?? new List<InstalledSoftware>();
+                                populateMatches();
+                            });
+                        }
+                    });
+                }
 
                 var btnCancel = MakeButton("Cancel", SubBg, TextPrimary, 110, 34);
-                btnCancel.Location = new Point(214, 390);
+                btnCancel.Location = new Point(534, 484);
                 btnCancel.DialogResult = DialogResult.Cancel;
 
                 var btnApply = MakeButton("Apply", Teal, Color.White, 110, 34);
-                btnApply.Location = new Point(332, 390);
+                btnApply.Location = new Point(652, 484);
                 btnApply.Click += delegate
                 {
-                    if (radSel.Checked && clb.CheckedItems.Count == 0)
+                    if (radSel.Checked && clbSites.CheckedItems.Count == 0 && clbApps.CheckedItems.Count == 0)
                     {
-                        MessageBox.Show(dlg, "Check at least one website, or choose Block ALL Configured Websites.", "No Websites Selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(dlg, "Check at least one website or software/app, or choose Block ALL Configured Websites & Software.", "No Targets Selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     dlg.DialogResult = DialogResult.OK;
@@ -2132,17 +2551,30 @@ namespace FocusGuardApp
                 };
 
                 dlg.Controls.AddRange(new Control[] {
-                    lblHead, radAll, radSel, clb, btnAll, btnClear, txtCustom, btnAddSite, btnCancel, btnApply
+                    lblHead, radAll, radSel,
+                    lblSitesCol, clbSites, btnSitesAll, btnSitesClear, txtCustomSite, btnAddSite,
+                    lblAppsCol, txtAppQuery, btnSelectMatch, btnRefreshCat, lstMatches, lblSelApps, clbApps,
+                    btnCancel, btnApply
                 });
                 dlg.CancelButton = btnCancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK) return null;
 
-                var result = new List<string>();
+                var result = new TargetSelection();
+                result.CustomTargets = radSel.Checked;
                 if (radSel.Checked)
                 {
-                    for (int i = 0; i < clb.CheckedItems.Count; i++)
+                    for (int i = 0; i < clbSites.CheckedItems.Count; i++)
                     {
-                        result.Add(clb.CheckedItems[i].ToString());
+                        result.Domains.Add(clbSites.CheckedItems[i].ToString());
+                    }
+                    for (int i = 0; i < clbApps.CheckedItems.Count; i++)
+                    {
+                        var pi = clbApps.CheckedItems[i] as PickerAppItem;
+                        if (pi != null)
+                        {
+                            result.Apps.Add(pi.ExeName);
+                            result.AppLabels[pi.ExeName] = pi.DisplayName;
+                        }
                     }
                 }
                 return result;
@@ -2487,8 +2919,10 @@ namespace FocusGuardApp
                 ShowBanner("Choose a Regular Lockout duration between 1 minute and 72 hours.", true);
                 return;
             }
-            var sites = new List<string>(_regNowDomains);
-            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocus(mins, sites); },
+            var t = _regNowTargets.Clone();
+            bool custom = t.CustomTargets && (t.Domains.Count > 0 || t.Apps.Count > 0);
+            RunApiAction("Starting Regular Lockout...",
+                delegate { return _api.StartFocus(mins, custom, t.Domains, t.Apps, t.AppLabels); },
                 string.Format("Regular Lockout active for {0}.", FormatDurationShort(mins)));
         }
 
@@ -2511,8 +2945,10 @@ namespace FocusGuardApp
             string label = target.Date == now.Date
                 ? target.ToString("h:mm tt", CultureInfo.InvariantCulture)
                 : target.ToString("MMM dd, h:mm tt", CultureInfo.InvariantCulture);
-            var sites = new List<string>(_regNowDomains);
-            RunApiAction("Starting Regular Lockout...", delegate { return _api.StartFocusUntil(untilMs, sites); },
+            var t = _regNowTargets.Clone();
+            bool custom = t.CustomTargets && (t.Domains.Count > 0 || t.Apps.Count > 0);
+            RunApiAction("Starting Regular Lockout...",
+                delegate { return _api.StartFocusUntil(untilMs, custom, t.Domains, t.Apps, t.AppLabels); },
                 "Regular Lockout active until " + label + ".");
         }
 
@@ -2531,7 +2967,8 @@ namespace FocusGuardApp
                 ShowBanner("Start time and End time cannot be identical.", true);
                 return;
             }
-            var sites = new List<string>(_regSchedDomains);
+            var t = _regSchedTargets.Clone();
+            bool custom = t.CustomTargets && (t.Domains.Count > 0 || t.Apps.Count > 0);
             if (_radRegDates.Checked)
             {
                 DateTime fromD = _dtpRegFromDate.Value.Date;
@@ -2545,10 +2982,10 @@ namespace FocusGuardApp
                 string startDate = fromD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 _txtRegSchedName.Text = "";
-                _regSchedDomains = new List<string>();
-                _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
+                _regSchedTargets = new TargetSelection();
+                _lblRegSchedSites.Text = FormatTargetSummary(_regSchedTargets);
                 RunApiAction("Adding Regular Lockout schedule...",
-                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, sites); },
+                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, custom, t.Domains, t.Apps, t.AppLabels); },
                     "Regular Lockout scheduled (" + FormatDateRangeLabel(startDate, endDate, repMonthly) + ", " + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
             else
@@ -2561,10 +2998,10 @@ namespace FocusGuardApp
                     return;
                 }
                 _txtRegSchedName.Text = "";
-                _regSchedDomains = new List<string>();
-                _lblRegSchedSites.Text = FormatTargetSitesSummary(_regSchedDomains);
+                _regSchedTargets = new TargetSelection();
+                _lblRegSchedSites.Text = FormatTargetSummary(_regSchedTargets);
                 RunApiAction("Adding Regular Lockout schedule...",
-                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, sites); },
+                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, custom, t.Domains, t.Apps, t.AppLabels); },
                     "Regular Lockout scheduled (" + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
         }
@@ -2627,12 +3064,13 @@ namespace FocusGuardApp
                 endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             }
 
-            var sites = new List<string>(_usageDomains);
+            var t = _usageTargets.Clone();
+            bool custom = t.CustomTargets && (t.Domains.Count > 0 || t.Apps.Count > 0);
             _txtUsageName.Text = "";
-            _usageDomains = new List<string>();
-            _lblUsageSites.Text = FormatTargetSitesSummary(_usageDomains);
+            _usageTargets = new TargetSelection();
+            _lblUsageSites.Text = FormatTargetSummary(_usageTargets);
             RunApiAction("Adding Usage-Based Lockout...",
-                delegate { return _api.AddUsageLockout(name, scope, limitMin, winMin, lockMin, activeMode, days, startDate, endDate, repMonthly, sites); },
+                delegate { return _api.AddUsageLockout(name, scope, limitMin, winMin, lockMin, activeMode, days, startDate, endDate, repMonthly, custom, t.Domains, t.Apps, t.AppLabels); },
                 "Usage-Based Lockout rule added.");
         }
 
@@ -2674,7 +3112,8 @@ namespace FocusGuardApp
                 return;
             }
 
-            var sites = new List<string>(_schedDomains);
+            var t = _schedTargets.Clone();
+            bool custom = t.CustomTargets && (t.Domains.Count > 0 || t.Apps.Count > 0);
             if (_radSchedDates.Checked)
             {
                 DateTime fromD = _dtpSchedFromDate.Value.Date;
@@ -2688,10 +3127,10 @@ namespace FocusGuardApp
                 string startDate = fromD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string endDate = toD.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 _txtSchedName.Text = "";
-                _schedDomains = new List<string>();
-                _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
+                _schedTargets = new TargetSelection();
+                _lblSchedSites.Text = FormatTargetSummary(_schedTargets);
                 RunApiAction("Adding date-range schedule...",
-                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, sites); },
+                    delegate { return _api.AddSchedule(name, "date_range", start, end, new List<int>(), startDate, endDate, repMonthly, custom, t.Domains, t.Apps, t.AppLabels); },
                     "Date schedule added (" + FormatDateRangeLabel(startDate, endDate, repMonthly) + ", " + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
             else
@@ -2704,10 +3143,10 @@ namespace FocusGuardApp
                     return;
                 }
                 _txtSchedName.Text = "";
-                _schedDomains = new List<string>();
-                _lblSchedSites.Text = FormatTargetSitesSummary(_schedDomains);
+                _schedTargets = new TargetSelection();
+                _lblSchedSites.Text = FormatTargetSummary(_schedTargets);
                 RunApiAction("Adding weekly schedule...",
-                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, sites); },
+                    delegate { return _api.AddSchedule(name, "weekly", start, end, days, "", "", false, custom, t.Domains, t.Apps, t.AppLabels); },
                     "Weekly schedule added (" + FormatTime12h(start) + " - " + FormatTime12h(end) + ").");
             }
         }
@@ -2818,7 +3257,10 @@ namespace FocusGuardApp
                 payload["version"] = 1;
                 payload["exportedAt"] = DateTime.UtcNow.ToString("o");
                 payload["blockedDomains"] = GetStringList(_status, "blockedDomains");
+                payload["blockedApps"] = GetStringList(_status, "blockedApps");
+                payload["appLabels"] = GetDict(_status, "appLabels");
                 payload["schedules"] = GetDictList(_status, "schedules");
+                payload["usageLockouts"] = GetDictList(_status, "usageLockouts");
                 payload["youtube"] = GetDict(_status, "youtube");
 
                 File.WriteAllText(dlg.FileName, _api.SerializeJson(payload), Encoding.UTF8);
@@ -2844,7 +3286,10 @@ namespace FocusGuardApp
                     if (parsed == null) throw new InvalidOperationException("Invalid JSON file.");
                     var patch = new Dictionary<string, object>();
                     if (parsed.ContainsKey("blockedDomains")) patch["blockedDomains"] = parsed["blockedDomains"];
+                    if (parsed.ContainsKey("blockedApps")) patch["blockedApps"] = parsed["blockedApps"];
+                    if (parsed.ContainsKey("appLabels")) patch["appLabels"] = parsed["appLabels"];
                     if (parsed.ContainsKey("schedules")) patch["schedules"] = parsed["schedules"];
+                    if (parsed.ContainsKey("usageLockouts")) patch["usageLockouts"] = parsed["usageLockouts"];
                     if (parsed.ContainsKey("youtube")) patch["youtube"] = parsed["youtube"];
                     if (patch.Count == 0) throw new InvalidOperationException("No FocusGuard settings found in file.");
 
@@ -3391,6 +3836,7 @@ namespace FocusGuardApp
             _txtDomain.Enabled = true;
             _btnAddDomain.Enabled = true;
             _btnRemoveDomain.Enabled = unlocked;
+            if (_btnRemoveApp != null) _btnRemoveApp.Enabled = unlocked;
 
             SetCheckLockedState(_chkYtEdu, unlocked);
             SetCheckLockedState(_chkYtSearch, unlocked);
@@ -3533,6 +3979,21 @@ namespace FocusGuardApp
                 ProcessGuard.Apply(_protectionEnabled);
                 var extIdList = GetStringList(_status, "extensionIds");
                 _knownExtensionIds = extIdList.ToArray();
+
+                _focusActive = active;
+                _effectiveBlockedApps = GetStringList(_status, "effectiveBlockedApps").ToArray();
+                var rawAppLabels = GetDict(_status, "appLabels");
+                var parsedLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in rawAppLabels)
+                {
+                    if (kv.Value != null && !string.IsNullOrWhiteSpace(kv.Value.ToString()))
+                    {
+                        parsedLabels[kv.Key] = kv.Value.ToString();
+                    }
+                }
+                _serverAppLabels = parsedLabels;
+                _activeScheduleLabel = GetStr(_status, "activeScheduleName", "");
+                _activeEndsAtLabel = FormatEpochTime12h(GetLong(_status, "endsAt"));
                 bool setupCompleted = !_status.ContainsKey("setupCompleted") || GetBool(_status, "setupCompleted");
                 bool relayConfigured = GetBool(_status, "relayConfigured");
                 bool clockTampered = GetBool(_status, "clockTampered");
@@ -3601,7 +4062,7 @@ namespace FocusGuardApp
                 long distSec = GetLong(usageObj, "todayDistractingSec");
                 long browSec = GetLong(usageObj, "todayBrowserSec");
                 _lblTodayUsage.Text = string.Format(
-                    "Today's Usage  —  Distracting Sites: {0}   |   All Browsers: {1}",
+                    "Today's Usage  —  Distracting Sites & Software: {0}   |   All Browsers: {1}",
                     FormatSecondsShort(distSec),
                     FormatSecondsShort(browSec)
                 );
@@ -3616,7 +4077,7 @@ namespace FocusGuardApp
                     var r = uRules[i];
                     string rid = GetStr(r, "id", "");
                     string rState = GetBool(r, "enabled") ? "[ON]  " : "[OFF] ";
-                    string scopeTxt = GetStr(r, "scope", "distracting_sites") == "all_browsers" ? "All Browsers" : "Distracting Sites";
+                    string scopeTxt = GetStr(r, "scope", "distracting_sites") == "all_browsers" ? "All Browsers" : "Distracting Sites & Software";
                     long limMin = GetLong(r, "limitMinutes");
                     long winMin = GetLong(r, "windowMinutes");
                     long lockMin = GetLong(r, "lockoutMinutes");
@@ -3652,7 +4113,7 @@ namespace FocusGuardApp
                         FormatDurationShort((int)winMin),
                         FormatDurationShort((int)lockMin),
                         whenTxt,
-                        FormatRuleSitesBadge(r)
+                        FormatRuleTargetsBadge(r)
                     ));
                 }
                 if (selUsage >= 0 && selUsage < _lstUsageRules.Items.Count) _lstUsageRules.SelectedIndex = selUsage;
@@ -3813,7 +4274,7 @@ namespace FocusGuardApp
                         }
                         whenPart = string.Join(", ", dList.ToArray());
                     }
-                    _lstSchedules.Items.Add(state + GetStr(s, "name", "") + "  (" + timeRange + ")  |  " + whenPart + "  |  " + FormatRuleSitesBadge(s));
+                    _lstSchedules.Items.Add(state + GetStr(s, "name", "") + "  (" + timeRange + ")  |  " + whenPart + "  |  " + FormatRuleTargetsBadge(s));
                 }
                 if (selSched >= 0 && selSched < _lstSchedules.Items.Count) _lstSchedules.SelectedIndex = selSched;
                 _lstSchedules.EndUpdate();
@@ -3825,6 +4286,26 @@ namespace FocusGuardApp
                 foreach (string d in GetStringList(_status, "blockedDomains")) _lstDomains.Items.Add(d);
                 if (selDom >= 0 && selDom < _lstDomains.Items.Count) _lstDomains.SelectedIndex = selDom;
                 _lstDomains.EndUpdate();
+
+                // Blocked Software / Apps
+                if (_lstBlockedApps != null)
+                {
+                    int selApp = _lstBlockedApps.SelectedIndex;
+                    _lstBlockedApps.BeginUpdate();
+                    _lstBlockedApps.Items.Clear();
+                    var bApps = GetStringList(_status, "blockedApps");
+                    for (int i = 0; i < bApps.Count; i++)
+                    {
+                        string exe = bApps[i];
+                        string disp = AppCatalog.ResolveDisplayName(exe, _serverAppLabels);
+                        _lstBlockedApps.Items.Add(string.Equals(disp, exe, StringComparison.OrdinalIgnoreCase)
+                            ? exe
+                            : (disp + "  (" + exe + ")"));
+                    }
+                    if (selApp >= 0 && selApp < _lstBlockedApps.Items.Count) _lstBlockedApps.SelectedIndex = selApp;
+                    _lstBlockedApps.EndUpdate();
+                    RenderAppSearchMatches();
+                }
 
                 // YouTube flags & lists
                 var yt = GetDict(_status, "youtube");

@@ -36,24 +36,42 @@ namespace FocusGuardApp
             return Request("GET", "/api/status", null, false);
         }
 
-        public Dictionary<string, object> StartFocus(int minutes, List<string> blockedDomains = null)
+        public Dictionary<string, object> StartFocus(int minutes, bool customTargets = false, List<string> blockedDomains = null, List<string> blockedApps = null, Dictionary<string, string> appLabels = null)
         {
             var body = new Dictionary<string, object>();
             body["minutes"] = minutes;
+            body["customTargets"] = customTargets;
             if (blockedDomains != null && blockedDomains.Count > 0)
             {
                 body["blockedDomains"] = blockedDomains;
             }
+            if (blockedApps != null && blockedApps.Count > 0)
+            {
+                body["blockedApps"] = blockedApps;
+            }
+            if (appLabels != null && appLabels.Count > 0)
+            {
+                body["appLabels"] = appLabels;
+            }
             return Request("POST", "/api/focus/start", body, false);
         }
 
-        public Dictionary<string, object> StartFocusUntil(long untilMs, List<string> blockedDomains = null)
+        public Dictionary<string, object> StartFocusUntil(long untilMs, bool customTargets = false, List<string> blockedDomains = null, List<string> blockedApps = null, Dictionary<string, string> appLabels = null)
         {
             var body = new Dictionary<string, object>();
             body["untilMs"] = untilMs;
+            body["customTargets"] = customTargets;
             if (blockedDomains != null && blockedDomains.Count > 0)
             {
                 body["blockedDomains"] = blockedDomains;
+            }
+            if (blockedApps != null && blockedApps.Count > 0)
+            {
+                body["blockedApps"] = blockedApps;
+            }
+            if (appLabels != null && appLabels.Count > 0)
+            {
+                body["appLabels"] = appLabels;
             }
             return Request("POST", "/api/focus/start", body, false);
         }
@@ -86,7 +104,7 @@ namespace FocusGuardApp
             return Request("PUT", "/api/config", patch, true);
         }
 
-        public Dictionary<string, object> AddSchedule(string name, string type, string start, string end, List<int> days, string startDate, string endDate, bool repeatMonthly, List<string> blockedDomains = null)
+        public Dictionary<string, object> AddSchedule(string name, string type, string start, string end, List<int> days, string startDate, string endDate, bool repeatMonthly, bool customTargets = false, List<string> blockedDomains = null, List<string> blockedApps = null, Dictionary<string, string> appLabels = null)
         {
             var body = new Dictionary<string, object>();
             body["name"] = name;
@@ -97,11 +115,17 @@ namespace FocusGuardApp
             body["startDate"] = startDate ?? "";
             body["endDate"] = endDate ?? "";
             body["repeatMonthly"] = repeatMonthly;
+            body["customTargets"] = customTargets;
             body["blockedDomains"] = blockedDomains ?? new List<string>();
+            body["blockedApps"] = blockedApps ?? new List<string>();
+            if (appLabels != null && appLabels.Count > 0)
+            {
+                body["appLabels"] = appLabels;
+            }
             return Request("POST", "/api/schedules/add", body, false);
         }
 
-        public Dictionary<string, object> AddUsageLockout(string name, string scope, int limitMinutes, int windowMinutes, int lockoutMinutes, string activeMode, List<int> days, string startDate, string endDate, bool repeatMonthly, List<string> blockedDomains = null)
+        public Dictionary<string, object> AddUsageLockout(string name, string scope, int limitMinutes, int windowMinutes, int lockoutMinutes, string activeMode, List<int> days, string startDate, string endDate, bool repeatMonthly, bool customTargets = false, List<string> blockedDomains = null, List<string> blockedApps = null, Dictionary<string, string> appLabels = null)
         {
             var body = new Dictionary<string, object>();
             body["name"] = name;
@@ -114,7 +138,13 @@ namespace FocusGuardApp
             body["startDate"] = startDate ?? "";
             body["endDate"] = endDate ?? "";
             body["repeatMonthly"] = repeatMonthly;
+            body["customTargets"] = customTargets;
             body["blockedDomains"] = blockedDomains ?? new List<string>();
+            body["blockedApps"] = blockedApps ?? new List<string>();
+            if (appLabels != null && appLabels.Count > 0)
+            {
+                body["appLabels"] = appLabels;
+            }
             return Request("POST", "/api/usage-lockouts/add", body, false);
         }
 
@@ -123,6 +153,14 @@ namespace FocusGuardApp
             var body = new Dictionary<string, object>();
             body["domain"] = domain;
             return Request("POST", "/api/domains/add", body, false);
+        }
+
+        public Dictionary<string, object> AddApp(string exe, string name)
+        {
+            var body = new Dictionary<string, object>();
+            body["exe"] = exe;
+            body["name"] = name ?? "";
+            return Request("POST", "/api/apps/add", body, false);
         }
 
         public Dictionary<string, object> AddYoutubeChannel(string fieldKey, string input)

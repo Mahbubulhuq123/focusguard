@@ -11,6 +11,8 @@ const {
   verifySecret,
   hashSecret,
   sanitizeDomainList,
+  sanitizeAppList,
+  sanitizeAppLabels,
   validateConfigUpdate
 } = require('./config');
 const { evaluateScheduleState, isScheduleExpired, pruneExpiredConfigRules, ClockGuard } = require('./scheduler');
@@ -280,10 +282,12 @@ function createServer({
     send: sendViaRelay
   },
   checkUpdateFn = checkGithubUpdate,
+  listProcessesFn = null,
+  killAppFn = null,
   nowFn = () => Date.now()
 } = {}) {
   const clockGuard = new ClockGuard({ nowFn });
-  const enforcer = new Enforcer({ dataDir, dryRun, nowFn });
+  const enforcer = new Enforcer({ dataDir, dryRun, nowFn, listProcessesFn, killAppFn });
   const usageTracker = new UsageTracker({ dataDir, dryRun, nowFn });
   const otpManager = new OtpManager({ nowFn });
   const alertThrottler = new AlertThrottler({ nowFn });
@@ -407,10 +411,14 @@ function createServer({
       updateInProgress: isUpdateInProgress(dataDir, nowFn()),
       lastUpdateError: readRecentUpdateError(dataDir, nowFn()),
       quickFocusUntil: Number(cfg.quickFocusUntil || 0),
+      quickFocusCustomTargets: Boolean(cfg.quickFocusCustomTargets),
       quickFocusDomains: Array.isArray(cfg.quickFocusDomains) ? cfg.quickFocusDomains : [],
+      quickFocusApps: Array.isArray(cfg.quickFocusApps) ? cfg.quickFocusApps : [],
       usageLockoutUntil: Number(cfg.usageLockoutUntil || 0),
       usageLockoutName: String(cfg.usageLockoutName || ''),
+      usageLockoutCustomTargets: Boolean(cfg.usageLockoutCustomTargets),
       usageLockoutDomains: Array.isArray(cfg.usageLockoutDomains) ? cfg.usageLockoutDomains : [],
+      usageLockoutApps: Array.isArray(cfg.usageLockoutApps) ? cfg.usageLockoutApps : [],
       usageLockouts: Array.isArray(cfg.usageLockouts) ? cfg.usageLockouts : [],
       usage: usageTracker.getSnapshot(cfg.usageLockouts || []),
       partner: getPartnerPublicSummary(),
@@ -418,7 +426,10 @@ function createServer({
       extensionIds: enforcer.getExtensionIds(),
       missingHeartbeatBrowsers: enforcer.missingHeartbeatBrowsers,
       blockedDomains: cfg.blockedDomains,
+      blockedApps: Array.isArray(cfg.blockedApps) ? cfg.blockedApps : [],
+      appLabels: cfg.appLabels && typeof cfg.appLabels === 'object' ? cfg.appLabels : {},
       effectiveBlockedDomains: Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [],
+      effectiveBlockedApps: Array.isArray(sched.effectiveBlockedApps) ? sched.effectiveBlockedApps : [],
       schedules: cfg.schedules,
       youtube: cfg.youtube,
       serverTime: nowFn()
@@ -503,13 +514,27 @@ function createServer({
     return null;
   }
 
-  function mergeLockoutDomains(wasActive, existingDomains, incomingDomains) {
-    const prev = Array.isArray(existingDomains) ? existingDomains : [];
-    const next = Array.isArray(incomingDomains) ? incomingDomains : [];
-    if (!wasActive) return next;
-    // Never weaken an active All-Sites lockout or drop already-locked sites.
-    if (prev.length === 0 || next.length === 0) return [];
-    return [...new Set([...prev, ...next])];
+  function mergeLockoutTargets(wasActive, prevCustom, prevDomains, prevApps, nextCustom, nextDomains, nextApps) {
+    const pDom = Array.isArray(prevDomains) ? prevDomains : [];
+    const pApp = Array.isArray(prevApps) ? prevApps : [];
+    const nDom = Array.isArray(nextDomains) ? nextDomains : [];
+    const nApp = Array.isArray(nextApps) ? nextApps : [];
+    const prevIsCustom = typeof prevCustom === 'boolean' ? prevCustom : (pDom.length > 0 || pApp.length > 0);
+    const nextIsCustom = typeof nextCustom === 'boolean' ? nextCustom : (nDom.length > 0 || nApp.length > 0);
+    if (!wasActive) {
+      return nextIsCustom
+        ? { customTargets: true, domains: [...nDom], apps: [...nApp] }
+        : { customTargets: false, domains: [], apps: [] };
+    }
+    // Anti-weakening merge: never weaken an active All-Targets lockout or drop already-locked targets.
+    if (!prevIsCustom || !nextIsCustom) {
+      return { customTargets: false, domains: [], apps: [] };
+    }
+    return {
+      customTargets: true,
+      domains: [...new Set([...pDom, ...nDom])],
+      apps: [...new Set([...pApp, ...nApp])]
+    };
   }
 
   function pruneExpiredIfSafe() {
@@ -536,8 +561,9 @@ function createServer({
     const deltaSec = Math.max(0, Math.min(30, (now - lastUsageTickMs) / 1000));
     lastUsageTickMs = now;
 
-    if (!sched.allDomainsActive && deltaSec > 0) {
+    if (!sched.allTargetsActive && deltaSec > 0) {
       const globalBlocked = stateCache.config.blockedDomains || [];
+      const globalApps = stateCache.config.blockedApps || [];
       const usageRules = stateCache.config.usageLockouts || [];
       const allTrackedDomains = [
         ...new Set([
@@ -545,32 +571,51 @@ function createServer({
           ...usageRules.flatMap((r) => (Array.isArray(r && r.blockedDomains) ? r.blockedDomains : []))
         ])
       ];
-      const signals = enforcer.getActiveUsageSignals(globalBlocked);
-      const activeLocked = Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [];
-      const alreadyBlocked = Boolean(signals.activeDomain) && domainMatchesList(signals.activeDomain, activeLocked);
+      const allTrackedApps = [
+        ...new Set([
+          ...globalApps,
+          ...usageRules.flatMap((r) => (Array.isArray(r && r.blockedApps) ? r.blockedApps : []))
+        ])
+      ];
+      const signals = enforcer.getActiveUsageSignals(globalBlocked, globalApps, allTrackedApps);
+      const activeLockedDomains = Array.isArray(sched.effectiveBlockedDomains) ? sched.effectiveBlockedDomains : [];
+      const activeLockedApps = Array.isArray(sched.effectiveBlockedApps) ? sched.effectiveBlockedApps : [];
+      const lockedAppSet = new Set(activeLockedApps.map((a) => String(a || '').toLowerCase()));
+      const alreadyBlockedDomain = Boolean(signals.activeDomain) && domainMatchesList(signals.activeDomain, activeLockedDomains);
+      const unblockedActiveApps = (signals.activeApps || []).filter((a) => !lockedAppSet.has(a));
+      const distractingAppUnblocked = unblockedActiveApps.some((a) => globalApps.includes(a));
       usageTracker.recordTick({
         deltaSec,
         anyBrowserActive: signals.anyBrowserActive,
-        distractingActive: signals.distractingActive && !alreadyBlocked,
-        activeDomain: alreadyBlocked ? '' : signals.activeDomain,
-        trackedDomains: allTrackedDomains
+        distractingActive: (signals.distractingDomainActive && !alreadyBlockedDomain) || distractingAppUnblocked,
+        activeDomain: alreadyBlockedDomain ? '' : signals.activeDomain,
+        trackedDomains: allTrackedDomains,
+        activeApps: unblockedActiveApps
       });
       const triggered = usageTracker.evaluateRules(usageRules, {
+        allTargetsActive: Boolean(sched.allTargetsActive),
         allDomainsActive: Boolean(sched.allDomainsActive),
-        effectiveBlockedDomains: activeLocked
+        effectiveBlockedDomains: activeLockedDomains,
+        effectiveBlockedApps: activeLockedApps
       });
       if (triggered) {
         const wasUsageActive = Number(stateCache.config.usageLockoutUntil || 0) > now;
-        const mergedUsageDomains = mergeLockoutDomains(
+        const mergedUsage = mergeLockoutTargets(
           wasUsageActive,
+          stateCache.config.usageLockoutCustomTargets,
           stateCache.config.usageLockoutDomains || [],
-          triggered.rule.blockedDomains || []
+          stateCache.config.usageLockoutApps || [],
+          triggered.rule.customTargets,
+          triggered.rule.blockedDomains || [],
+          triggered.rule.blockedApps || []
         );
         const nextCfg = {
           ...stateCache.config,
           usageLockoutUntil: Math.max(Number(stateCache.config.usageLockoutUntil || 0), triggered.untilMs),
           usageLockoutName: `Usage Lockout: ${triggered.rule.name}`,
-          usageLockoutDomains: mergedUsageDomains
+          usageLockoutCustomTargets: mergedUsage.customTargets,
+          usageLockoutDomains: mergedUsage.domains,
+          usageLockoutApps: mergedUsage.apps
         };
         persistConfig(nextCfg);
         sched = getScheduleState();
@@ -705,24 +750,41 @@ function createServer({
         const incomingDomains = Array.isArray(body.blockedDomains)
           ? sanitizeDomainList(body.blockedDomains)
           : [];
+        const incomingApps = Array.isArray(body.blockedApps)
+          ? sanitizeAppList(body.blockedApps)
+          : [];
+        const incomingCustom = typeof body.customTargets === 'boolean'
+          ? body.customTargets
+          : (incomingDomains.length > 0 || incomingApps.length > 0);
+        if (incomingCustom && incomingDomains.length === 0 && incomingApps.length === 0) {
+          return sendJson(res, 400, { error: 'Select at least one website or software/app, or choose All Blocked Sites & Software.' });
+        }
         const wasQuickActive = Number(stateCache.config.quickFocusUntil || 0) > now;
-        const mergedQuickDomains = mergeLockoutDomains(
+        const mergedQuick = mergeLockoutTargets(
           wasQuickActive,
+          stateCache.config.quickFocusCustomTargets,
           stateCache.config.quickFocusDomains || [],
-          incomingDomains
+          stateCache.config.quickFocusApps || [],
+          incomingCustom,
+          incomingDomains,
+          incomingApps
         );
+        const nextLabels = sanitizeAppLabels(body.appLabels, stateCache.config.appLabels);
         // Tightening lockout never needs unlock/OTP, and never shortens an existing timer.
         const nextCfg = {
           ...stateCache.config,
+          appLabels: nextLabels,
           quickFocusUntil: Math.max(Number(stateCache.config.quickFocusUntil || 0), proposed),
-          quickFocusDomains: mergedQuickDomains
+          quickFocusCustomTargets: mergedQuick.customTargets,
+          quickFocusDomains: mergedQuick.domains,
+          quickFocusApps: mergedQuick.apps
         };
         persistConfig(nextCfg);
         await runTick();
         return sendJson(res, 200, buildPublicStatus());
       }
 
-      // Additive controls (adding schedules, usage lockouts, blocked domains, and YouTube channels) never require unlock / Partner OTP.
+      // Additive controls (adding schedules, usage lockouts, blocked domains, blocked apps, and YouTube channels) never require unlock / Partner OTP.
       if (req.method === 'POST' && pathname === '/api/schedules/add') {
         const body = await readJsonBody(req);
         const entry = {
@@ -734,14 +796,19 @@ function createServer({
           start: body.start,
           end: body.end,
           days: body.days,
+          customTargets: typeof body.customTargets === 'boolean' ? body.customTargets : undefined,
           blockedDomains: Array.isArray(body.blockedDomains) ? body.blockedDomains : [],
+          blockedApps: Array.isArray(body.blockedApps) ? body.blockedApps : [],
           enabled: true
         };
         if (isScheduleExpired(entry, nowFn())) {
           return sendJson(res, 400, { error: 'That one-time schedule date and end time have already passed.' });
         }
         const nextCfg = validateConfigUpdate(
-          { schedules: [...(stateCache.config.schedules || []), entry] },
+          {
+            schedules: [...(stateCache.config.schedules || []), entry],
+            appLabels: body.appLabels
+          },
           stateCache.config
         );
         persistConfig(nextCfg);
@@ -762,11 +829,16 @@ function createServer({
           startDate: body.startDate || '',
           endDate: body.endDate || '',
           repeatMonthly: Boolean(body.repeatMonthly),
+          customTargets: typeof body.customTargets === 'boolean' ? body.customTargets : undefined,
           blockedDomains: Array.isArray(body.blockedDomains) ? body.blockedDomains : [],
+          blockedApps: Array.isArray(body.blockedApps) ? body.blockedApps : [],
           enabled: true
         };
         const nextCfg = validateConfigUpdate(
-          { usageLockouts: [...(stateCache.config.usageLockouts || []), entry] },
+          {
+            usageLockouts: [...(stateCache.config.usageLockouts || []), entry],
+            appLabels: body.appLabels
+          },
           stateCache.config
         );
         persistConfig(nextCfg);
@@ -780,6 +852,26 @@ function createServer({
         if (!domain) return sendJson(res, 400, { error: 'Domain is required' });
         const nextCfg = validateConfigUpdate(
           { blockedDomains: [...(stateCache.config.blockedDomains || []), domain] },
+          stateCache.config
+        );
+        persistConfig(nextCfg);
+        await runTick();
+        return sendJson(res, 200, buildPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/apps/add') {
+        const body = await readJsonBody(req);
+        const rawExe = String(body.exe || body.app || '').trim();
+        if (!rawExe) return sendJson(res, 400, { error: 'Software executable name is required' });
+        const validated = sanitizeAppList([rawExe]);
+        const cleanExe = validated[0];
+        const cleanName = String(body.name || '').trim().slice(0, 120);
+        const nextLabels = cleanName ? { [cleanExe]: cleanName } : undefined;
+        const nextCfg = validateConfigUpdate(
+          {
+            blockedApps: [...(stateCache.config.blockedApps || []), cleanExe],
+            appLabels: nextLabels
+          },
           stateCache.config
         );
         persistConfig(nextCfg);
@@ -1458,10 +1550,14 @@ function createServer({
         const nextCfg = {
           ...stateCache.config,
           quickFocusUntil: 0,
+          quickFocusCustomTargets: false,
           quickFocusDomains: [],
+          quickFocusApps: [],
           usageLockoutUntil: 0,
           usageLockoutName: '',
-          usageLockoutDomains: []
+          usageLockoutCustomTargets: false,
+          usageLockoutDomains: [],
+          usageLockoutApps: []
         };
         persistConfig(nextCfg);
         await runTick();
@@ -1496,6 +1592,7 @@ function createServer({
   });
 
   let timer = null;
+  let appTimer = null;
   async function start() {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -1523,12 +1620,17 @@ function createServer({
         runTick().catch(() => {});
       }, 5000);
       timer.unref();
+      appTimer = setInterval(() => {
+        enforcer.enforceAppsOnly(getScheduleState()).catch(() => {});
+      }, 2000);
+      appTimer.unref();
     }
     return server;
   }
 
   function stop() {
     if (timer) clearInterval(timer);
+    if (appTimer) clearInterval(appTimer);
     return new Promise((resolve) => server.close(() => resolve()));
   }
 
