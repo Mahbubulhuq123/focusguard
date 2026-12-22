@@ -154,7 +154,7 @@ object SchedulerEngine {
         }.getOrNull() ?: return null
         val lastDate = if (start <= end) end else start
         val overnight = rule.endMinute <= rule.startMinute
-        return if (overnight) {
+        return if (overnight && start == end) {
             dateTimeMillis(lastDate.plusDays(1), rule.endMinute, zoneId)
         } else {
             dateTimeMillis(lastDate, rule.endMinute, zoneId)
@@ -205,15 +205,29 @@ object SchedulerEngine {
 
         // Overnight window (e.g., 10:00 PM -> 2:00 AM):
         // Part 1: started today at startMinute, ends tomorrow at endMinute
-        if (minuteOfDay >= rule.startMinute && dateMatchesSchedule(rule, today)) {
+        if (minuteOfDay >= rule.startMinute && dateMatchesOvernightStart(rule, today)) {
             return dateTimeMillis(today.plusDays(1), rule.endMinute, zoneId)
         }
         // Part 2: started yesterday at startMinute, ends today at endMinute
         val yesterday = today.minusDays(1)
-        if (minuteOfDay < rule.endMinute && dateMatchesSchedule(rule, yesterday)) {
+        if (minuteOfDay < rule.endMinute && dateMatchesOvernightStart(rule, yesterday)) {
             return dateTimeMillis(today, rule.endMinute, zoneId)
         }
         return null
+    }
+
+    private fun dateMatchesOvernightStart(rule: ScheduleRule, date: LocalDate): Boolean {
+        if (rule.type == ScheduleType.DATE_RANGE && !rule.repeatMonthly) {
+            val start = runCatching { LocalDate.parse(rule.startDate.trim()) }.getOrNull() ?: return false
+            val end = runCatching {
+                if (rule.endDate.isBlank()) start else LocalDate.parse(rule.endDate.trim())
+            }.getOrNull() ?: return false
+            val lo = if (start <= end) start else end
+            val hi = if (start <= end) end else start
+            val lastStart = if (hi.isAfter(lo)) hi.minusDays(1) else hi
+            return !date.isBefore(lo) && !date.isAfter(lastStart)
+        }
+        return dateMatchesSchedule(rule, date)
     }
 
     private fun dateMatchesSchedule(rule: ScheduleRule, date: LocalDate): Boolean {

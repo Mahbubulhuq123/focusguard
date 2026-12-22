@@ -417,3 +417,31 @@ test('per-schedule and per-lockout blockedApps + customTargets isolate software-
   assert.equal(sTamper.allTargetsActive, true);
   assert.deepEqual(sTamper.effectiveBlockedApps.sort(), ['discord.exe', 'vlc.exe']);
 });
+
+test('multi-day overnight date_range (Dec 21 - Dec 22, 5:15 PM - 7:00 AM) ends and expires on Dec 22 at 7:00 AM', () => {
+  const sched = {
+    id: 'pom-break',
+    name: 'POM Break Study',
+    type: 'date_range',
+    startDate: '2026-12-21',
+    endDate: '2026-12-22',
+    repeatMonthly: false,
+    days: [],
+    start: '17:15',
+    end: '07:00',
+    enabled: true
+  };
+  const cfg = { quickFocusUntil: 0, usageLockoutUntil: 0, schedules: [sched] };
+
+  // Dec 21 6:00 PM -> active
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 21, 18, 0, 0).getTime()).active, true);
+  // Dec 22 6:30 AM -> active
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 22, 6, 30, 0).getTime()).active, true);
+  // Dec 22 7:00 AM -> ended & expired!
+  const dec22End = new Date(2026, 11, 22, 7, 0, 0).getTime();
+  assert.equal(evaluateScheduleState(cfg, dec22End).active, false);
+  assert.equal(isScheduleExpired(sched, dec22End), true);
+  // Dec 22 8:13 PM / 10:23 PM -> must NOT re-activate!
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 22, 20, 13, 0).getTime()).active, false);
+  assert.equal(evaluateScheduleState(cfg, new Date(2026, 11, 22, 22, 23, 0).getTime()).active, false);
+});

@@ -64,7 +64,9 @@ function getScheduleExpirationMs(schedule) {
   if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) return null;
   const endH = Math.floor(endMin / 60);
   const endM = endMin % 60;
-  const extraDay = endMin <= startMin ? 1 : 0;
+  // Single-day overnight (e.g. Dec 20 - Dec 20, 22:00 -> 02:00) ends the next morning;
+  // Multi-day overnight (e.g. Dec 21 - Dec 22, 17:15 -> 07:00) ends on endDate morning.
+  const extraDay = (endMin <= startMin && lastKey === startKey) ? 1 : 0;
   return new Date(parsed.y, parsed.m - 1, parsed.d + extraDay, endH, endM, 0, 0).getTime();
 }
 
@@ -149,9 +151,20 @@ function isScheduleActiveAt(schedule, nowDate) {
     return matchesDateRule(normalized, nowDate) && nowMin >= start && nowMin < end;
   }
   // Overnight window: started today >= start OR started yesterday and < end.
+  // For non-repeating multi-day date_range (e.g. Dec 21 - Dec 22, 17:15 -> 07:00),
+  // endDate is the end morning, not a new start date.
+  const startRule = (normalized.type === 'date_range' && !normalized.repeatMonthly &&
+    normalized.startDate && normalized.endDate && normalized.endDate > normalized.startDate)
+    ? (() => {
+        const p = parseLocalDateKey(normalized.endDate);
+        if (!p) return normalized;
+        const prevEnd = toLocalDateKey(new Date(p.y, p.m - 1, p.d - 1));
+        return { ...normalized, endDate: prevEnd };
+      })()
+    : normalized;
   const yest = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1);
-  return (matchesDateRule(normalized, nowDate) && nowMin >= start) ||
-    (matchesDateRule(normalized, yest) && nowMin < end);
+  return (matchesDateRule(startRule, nowDate) && nowMin >= start) ||
+    (matchesDateRule(startRule, yest) && nowMin < end);
 }
 
 function evaluateScheduleState(config, nowMs = Date.now(), flags = {}) {
