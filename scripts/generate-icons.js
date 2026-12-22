@@ -136,6 +136,17 @@ function encodeIco(pngEntries) {
 function generateIcons(outDir, icoPath) {
   fs.mkdirSync(outDir, { recursive: true });
   const sizes = [16, 48, 128];
+  const targetIco = icoPath || path.join(path.resolve(outDir, '..', '..'), 'app', 'focusguard.ico');
+  const customAsset = path.join(path.resolve(outDir, '..', '..'), 'assets', 'icon.jpg');
+  if (fs.existsSync(customAsset) && sizes.every((s) => fs.existsSync(path.join(outDir, `icon-${s}.png`)))) {
+    const pngEntries = sizes.map((size) => ({
+      size,
+      png: fs.readFileSync(path.join(outDir, `icon-${size}.png`))
+    }));
+    fs.mkdirSync(path.dirname(targetIco), { recursive: true });
+    fs.writeFileSync(targetIco, encodeIco(pngEntries));
+    return [...sizes.map((s) => path.join(outDir, `icon-${s}.png`)), targetIco];
+  }
   const pngEntries = [];
   for (const size of sizes) {
     const png = encodePng(size, drawShieldPixel);
@@ -143,7 +154,6 @@ function generateIcons(outDir, icoPath) {
     fs.writeFileSync(file, png);
     pngEntries.push({ size, png });
   }
-  const targetIco = icoPath || path.join(path.resolve(outDir, '..', '..'), 'app', 'focusguard.ico');
   fs.mkdirSync(path.dirname(targetIco), { recursive: true });
   fs.writeFileSync(targetIco, encodeIco(pngEntries));
   return [...sizes.map((s) => path.join(outDir, `icon-${s}.png`)), targetIco];

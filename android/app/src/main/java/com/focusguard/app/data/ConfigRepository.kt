@@ -414,6 +414,7 @@ class ConfigRepository private constructor(context: Context) {
     }
 
     fun addSchedule(rule: ScheduleRule) {
+        require(rule.name.isNotBlank()) { "Schedule name is required." }
         val cur = _config.value
         save(cur.copy(schedules = cur.schedules + rule))
     }

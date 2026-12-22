@@ -1047,6 +1047,11 @@ private fun SchedulesTab(
 
         Button(
             onClick = {
+                val trimmedName = name.trim()
+                if (trimmedName.isEmpty()) {
+                    onNotify("Please enter a schedule name.", true)
+                    return@Button
+                }
                 if (schedCustomTargets && schedSelectedDomains.isEmpty() && schedSelectedPackages.isEmpty()) {
                     onNotify("Select at least one app or website, or choose All Blocked Apps & Sites.", true)
                     return@Button
@@ -1059,7 +1064,7 @@ private fun SchedulesTab(
                         if (endDate.isNotBlank()) LocalDate.parse(endDate.trim())
                     }
                     val newRule = ScheduleRule(
-                        name = name.ifBlank { "Study Window" },
+                        name = trimmedName,
                         type = type,
                         days = days,
                         startDate = startDate.trim(),
