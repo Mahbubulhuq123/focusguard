@@ -1,5 +1,6 @@
 package com.focusguard.app.core
 
+import com.focusguard.app.BuildConfig
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
@@ -19,7 +20,8 @@ data class UpdateInfo(
 
 object UpdateChecker {
 
-    const val CURRENT_APP_VERSION = "1.4.12"
+    val CURRENT_APP_VERSION: String
+        get() = BuildConfig.VERSION_NAME
     const val DEFAULT_GITHUB_REPO = "Mahbubulhuq123/focusguard"
     private const val TIMEOUT_MS = 12_000
     private val ANDROID_APK_VERSION_RE = Regex(

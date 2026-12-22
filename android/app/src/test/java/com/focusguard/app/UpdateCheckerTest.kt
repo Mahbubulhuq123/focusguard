@@ -16,7 +16,7 @@ class UpdateCheckerTest {
 
     @Test
     fun semverComparisonAndDownloadUrlAllowlistWork() {
-        assertEquals("1.4.12", UpdateChecker.CURRENT_APP_VERSION)
+        assertEquals(BuildConfig.VERSION_NAME, UpdateChecker.CURRENT_APP_VERSION)
         assertEquals(1, UpdateChecker.compareSemver("v1.5.0", "1.4.12"))
         assertEquals(0, UpdateChecker.compareSemver("v1.4.12", "1.4.12"))
         assertEquals(-1, UpdateChecker.compareSemver("1.4.11", "1.4.12"))
