@@ -50,7 +50,7 @@ try {
         Copy-Item -Path $src -Destination (Join-Path $StageAppDir $f) -Force
     }
 
-    $Dirs = @('app', 'daemon', 'dashboard', 'extension', 'scripts', 'service')
+    $Dirs = @('app', 'assets', 'daemon', 'dashboard', 'extension', 'scripts', 'service')
     foreach ($d in $Dirs) {
         $srcDir = Join-Path $RepoRoot $d
         if (-not (Test-Path $srcDir)) {
