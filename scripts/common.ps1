@@ -202,13 +202,15 @@ function Register-WindowsIntegration([string]$DataDir, [string]$Version) {
     if (Test-Path $legacyUrl) { Remove-Item -Force $legacyUrl -ErrorAction SilentlyContinue }
 
     $appExe = Join-Path $DataDir 'app\FocusGuardApp.exe'
+    $appIco = Join-Path $DataDir 'app\focusguard.ico'
+    $iconLoc = if (Test-Path $appIco) { "$appIco,0" } else { "$appExe,0" }
     $wsh = New-Object -ComObject WScript.Shell
 
     # Start Menu native desktop app shortcut.
     $appLink = $wsh.CreateShortcut((Join-Path $startDir 'FocusGuard.lnk'))
     $appLink.TargetPath = $appExe
     $appLink.WorkingDirectory = (Join-Path $DataDir 'app')
-    $appLink.IconLocation = "$appExe,0"
+    $appLink.IconLocation = $iconLoc
     $appLink.Description = 'FocusGuard Study & Work Shield'
     $appLink.Save()
 
@@ -216,7 +218,7 @@ function Register-WindowsIntegration([string]$DataDir, [string]$Version) {
     $deskLink = $wsh.CreateShortcut('C:\Users\Public\Desktop\FocusGuard.lnk')
     $deskLink.TargetPath = $appExe
     $deskLink.WorkingDirectory = (Join-Path $DataDir 'app')
-    $deskLink.IconLocation = "$appExe,0"
+    $deskLink.IconLocation = $iconLoc
     $deskLink.Description = 'FocusGuard Study & Work Shield'
     $deskLink.Save()
 
@@ -239,10 +241,11 @@ function Register-WindowsIntegration([string]$DataDir, [string]$Version) {
     New-Item -Path $regPath -Force | Out-Null
     Set-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'FocusGuard'
     Set-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value $Version
-    Set-ItemProperty -Path $regPath -Name 'DisplayIcon' -Value "$appExe,0"
+    Set-ItemProperty -Path $regPath -Name 'DisplayIcon' -Value $iconLoc
     Set-ItemProperty -Path $regPath -Name 'Publisher' -Value 'FocusGuard Local'
     Set-ItemProperty -Path $regPath -Name 'InstallLocation' -Value $DataDir
     Set-ItemProperty -Path $regPath -Name 'NoModify' -Value 1 -Type DWord
     Set-ItemProperty -Path $regPath -Name 'NoRepair' -Value 1 -Type DWord
     Set-ItemProperty -Path $regPath -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$DataDir\scripts\uninstall.ps1`""
+    try { Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue } catch { }
 }
