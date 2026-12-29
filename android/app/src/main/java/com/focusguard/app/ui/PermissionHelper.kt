@@ -30,12 +30,17 @@ object PermissionHelper {
         nowMs <= deviceAdminActivationGraceUntilMs
 
     fun isAccessibilityEnabled(context: Context): Boolean {
-        val expected = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
+        val comp = ComponentName(context, FocusAccessibilityService::class.java)
+        val expectedFull = comp.flattenToString()
+        val expectedShort = comp.flattenToShortString()
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+        return enabled.split(':').any {
+            it.equals(expectedFull, ignoreCase = true) ||
+                it.equals(expectedShort, ignoreCase = true)
+        }
     }
 
     fun isUsageAccessGranted(context: Context): Boolean {

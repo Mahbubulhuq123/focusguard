@@ -514,6 +514,7 @@ private fun OverviewTab(
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    var permRefreshKey by remember { mutableIntStateOf(0) }
     val status = remember(config, tick) { SchedulerEngine.evaluateActiveState(config) }
 
     if (updateInfo?.updateAvailable == true) {
@@ -595,12 +596,18 @@ private fun OverviewTab(
     }
 
     SectionCard("Android Shield Permissions") {
-        PermissionsCardBody(showDeviceAdmin = config.uninstallProtectionEnabled)
+        PermissionsCardBody(
+            showDeviceAdmin = config.uninstallProtectionEnabled,
+            externalRefreshKey = permRefreshKey,
+            onRefresh = { permRefreshKey++ }
+        )
     }
 
     PauseForBankingCard(
         config = config,
         repo = repo,
+        externalRefreshKey = permRefreshKey,
+        onRefresh = { permRefreshKey++ },
         onConfirmAction = onConfirmAction,
         onNotify = onNotify
     )
@@ -610,18 +617,19 @@ private fun OverviewTab(
 private fun PauseForBankingCard(
     config: FocusConfig,
     repo: ConfigRepository,
+    externalRefreshKey: Int,
+    onRefresh: () -> Unit,
     onConfirmAction: (String, String, String, () -> Unit) -> Unit,
     onNotify: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var refreshKey by remember { mutableIntStateOf(0) }
     var showPauseDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                refreshKey++
+                onRefresh()
                 val active = repo.isBankingPauseActive(context)
                 val accEnabled = PermissionHelper.isAccessibilityEnabled(context)
                 val usageOk = PermissionHelper.isUsageAccessGranted(context)
@@ -639,10 +647,10 @@ private fun PauseForBankingCard(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val bankingPauseActive = remember(refreshKey) { repo.isBankingPauseActive(context) }
-    val usageOk = remember(refreshKey) { PermissionHelper.isUsageAccessGranted(context) }
-    val overlayOk = remember(refreshKey) { PermissionHelper.isOverlayPermissionGranted(context) }
-    val canAutoResume = remember(refreshKey) { BankingPauseManager.canAutoResumeAccessibility(context) }
+    val bankingPauseActive = remember(externalRefreshKey) { repo.isBankingPauseActive(context) }
+    val usageOk = remember(externalRefreshKey) { PermissionHelper.isUsageAccessGranted(context) }
+    val overlayOk = remember(externalRefreshKey) { PermissionHelper.isOverlayPermissionGranted(context) }
+    val canAutoResume = remember(externalRefreshKey) { BankingPauseManager.canAutoResumeAccessibility(context) }
     val tamperEnabled = config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked
 
     SectionCard("Pause for Banking") {
@@ -668,16 +676,13 @@ private fun PauseForBankingCard(
             )
             Button(
                 onClick = {
-                    if (canAutoResume) {
-                        context.startForegroundService(
-                            Intent(context, BankingLockForegroundService::class.java).apply {
-                                action = ACTION_RESUME_FROM_BANKING
-                            }
-                        )
+                    val resumed = BankingPauseManager.resumeFromBankingPause(context)
+                    if (resumed) {
+                        onRefresh()
+                        onNotify("FocusGuard resumed!", false)
                     } else {
                         PermissionHelper.openAccessibilitySettings(context)
                     }
-                    refreshKey++
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
                 modifier = Modifier.fillMaxWidth()
@@ -692,7 +697,7 @@ private fun PauseForBankingCard(
                             repo.setBankingPauseActive(context, false)
                             repo.clearBankingPause(context)
                             context.stopService(Intent(context, BankingLockForegroundService::class.java))
-                            refreshKey++
+                            onRefresh()
                             onNotify("Banking pause turned off.", false)
                         }
                         if (BankingPauseManager.requiresChallengeToBypassBankingLock(tamperEnabled, canAutoResume)) {
@@ -775,7 +780,7 @@ private fun PauseForBankingCard(
                         )
                         svc.disableSelf()
                         showPauseDialog = false
-                        refreshKey++
+                        onRefresh()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
                 ) {
@@ -792,28 +797,39 @@ private fun PauseForBankingCard(
 }
 
 @Composable
-private fun PermissionsCardBody(showDeviceAdmin: Boolean = true) {
+private fun PermissionsCardBody(
+    showDeviceAdmin: Boolean = true,
+    externalRefreshKey: Int = 0,
+    onRefresh: () -> Unit = {}
+) {
     val context = LocalContext.current
-    var refreshKey by remember { mutableIntStateOf(0) }
-    val accOk = remember(refreshKey) { PermissionHelper.isAccessibilityEnabled(context) }
-    val usageOk = remember(refreshKey) { PermissionHelper.isUsageAccessGranted(context) }
-    val adminOk = remember(refreshKey) { PermissionHelper.isDeviceAdminActive(context) }
+    var localRefreshKey by remember { mutableIntStateOf(0) }
+    val combinedKey = externalRefreshKey + localRefreshKey
+    val accOk = remember(combinedKey) { PermissionHelper.isAccessibilityEnabled(context) }
+    val usageOk = remember(combinedKey) { PermissionHelper.isUsageAccessGranted(context) }
+    val adminOk = remember(combinedKey) { PermissionHelper.isDeviceAdminActive(context) }
 
     PermRow("Accessibility Blocker (Apps, Web, YouTube)", accOk) {
         PermissionHelper.openAccessibilitySettings(context)
-        refreshKey++
+        localRefreshKey++
+        onRefresh()
     }
     PermRow("Usage Access (Usage-Based Lockouts)", usageOk) {
         PermissionHelper.openUsageAccessSettings(context)
-        refreshKey++
+        localRefreshKey++
+        onRefresh()
     }
     if (showDeviceAdmin) {
         PermRow("Device Admin (Uninstall Protection)", adminOk) {
             PermissionHelper.requestDeviceAdmin(context)
-            refreshKey++
+            localRefreshKey++
+            onRefresh()
         }
     }
-    TextButton(onClick = { refreshKey++ }) {
+    TextButton(onClick = {
+        localRefreshKey++
+        onRefresh()
+    }) {
         Text("Refresh Permission Status", color = FgTeal, fontSize = 12.sp)
     }
 }

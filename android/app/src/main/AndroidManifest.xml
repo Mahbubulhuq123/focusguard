@@ -73,7 +73,7 @@
         </service>
 
         <service
-            android:name=".service.BankingLockForegroundService"
+            android:name=".guard.BankingLockForegroundService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property

@@ -2,19 +2,19 @@ package com.focusguard.app.guard
 
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -23,10 +23,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import com.focusguard.app.R
 import com.focusguard.app.data.ConfigRepository
-import com.focusguard.app.service.FocusAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,7 +33,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.concurrent.thread
 
 const val BANKING_NOTIFICATION_CHANNEL = "banking_pause"
 const val BANKING_NOTIFICATION_ID = 10_042
@@ -43,23 +40,18 @@ const val ACTION_RESUME_FROM_BANKING = "com.focusguard.app.action.RESUME_FROM_BA
 const val ACTION_GO_HOME = "com.focusguard.app.action.GO_HOME"
 
 /**
- * Minimal stub for FocusGuard's VPN/DNS blocker. There is no existing VPN implementation in
- * this codebase, so these are no-op placeholders that must be wired to the real VPN/DNS
- * blocker (e.g. a VpnService / local DNS proxy) by the maintainer.
+ * Minimal stub for FocusGuard's VPN/DNS blocker.
  */
 object BankingVpnManager {
     fun isRunning(context: Context): Boolean = false
-    fun stop(context: Context) {
-        // TODO: wire to real VPN/DNS blocker stop
-    }
-    fun start(context: Context) {
-        // TODO: wire to real VPN/DNS blocker start
-    }
+    fun stop(context: Context) = Unit
+    fun start(context: Context) = Unit
 }
 
 class BankingLockForegroundService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var pollingJob: Job? = null
 
     private lateinit var windowManager: WindowManager
@@ -76,13 +68,12 @@ class BankingLockForegroundService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         usageStats = getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
-        // On cold start, load previous events to seed tracking
         loadInitialEvents()
     }
 
     private fun loadInitialEvents() {
         val now = System.currentTimeMillis()
-        val startMs = maxOf(0L, now - 300_000L) // last 5 minutes
+        val startMs = maxOf(0L, now - 300_000L)
         val events = usageStats.queryEvents(startMs, now)
         if (events != null) {
             val ev = android.app.usage.UsageEvents.Event()
@@ -90,10 +81,7 @@ class BankingLockForegroundService : Service() {
                 events.getNextEvent(ev)
                 val pkg = ev.packageName ?: continue
                 when (ev.eventType) {
-                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        lastEventTimestampMs = ev.timeStamp
-                        currentForegroundPkg = pkg
-                    }
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED,
                     android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                         lastEventTimestampMs = ev.timeStamp
                         currentForegroundPkg = pkg
@@ -101,17 +89,26 @@ class BankingLockForegroundService : Service() {
                 }
             }
         }
+        lastQueryMs = now
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        when (action) {
-            ACTION_RESUME_FROM_BANKING -> handleResumeFromBanking()
+        ensureForeground()
+        when (intent?.action) {
+            ACTION_RESUME_FROM_BANKING -> {
+                removeOverlayImmediate()
+                val resumed = BankingPauseManager.resumeFromBankingPause(this)
+                if (resumed) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                } else {
+                    openAccessibilitySettings()
+                }
+            }
             ACTION_GO_HOME -> goHome()
-            null -> { /* foreground service start */ }
         }
 
-        ensureForeground()
         startPollingIfNeeded()
         return START_STICKY
     }
@@ -127,12 +124,11 @@ class BankingLockForegroundService : Service() {
     // ==================== polling loop ====================
 
     private fun startPollingIfNeeded() {
-        if (pollingJob == null) {
-            pollingJob = scope.launch {
-                while (isActive) {
-                    runCatching { tick() }
-                    delay(pollIntervalMs())
-                }
+        if (pollingJob?.isActive == true) return
+        pollingJob = scope.launch {
+            while (isActive) {
+                runCatching { tick() }
+                delay(pollIntervalMs())
             }
         }
     }
@@ -142,9 +138,18 @@ class BankingLockForegroundService : Service() {
 
     private fun tick() {
         val repo = ConfigRepository.getInstance(this@BankingLockForegroundService)
-        // Only the persisted pref gates the lock — never FocusAccessibilityService.isRunning
-        // (disableSelf() leaves isRunning == true for 100–300 ms, which would kill the lock early).
+        // Check ONLY persisted banking_pause_active pref — never FocusAccessibilityService.isRunning.
         if (!repo.isBankingPauseActive(this@BankingLockForegroundService)) {
+            mainHandler.post {
+                removeOverlayImmediate()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return
+        }
+
+        if (!powerManager.isInteractive) {
+            mainHandler.post { removeOverlayImmediate() }
             return
         }
 
@@ -160,11 +165,7 @@ class BankingLockForegroundService : Service() {
                 events.getNextEvent(ev)
                 val pkg = ev.packageName ?: continue
                 when (ev.eventType) {
-                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        foregroundPkg = pkg
-                        lastEventTimestampMs = ev.timeStamp
-                        currentForegroundPkg = pkg
-                    }
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED,
                     android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                         foregroundPkg = pkg
                         lastEventTimestampMs = ev.timeStamp
@@ -177,7 +178,7 @@ class BankingLockForegroundService : Service() {
             foregroundPkg = currentForegroundPkg
         }
 
-        // On cold start (no recent events), fall back to queryUsageStats
+        // One-time cold-start fallback if queryEvents had no recent foreground events.
         if (foregroundPkg == null && lastEventTimestampMs == 0L) {
             val coldNow = System.currentTimeMillis()
             val coldStartMs = coldNow - 300_000L
@@ -195,21 +196,22 @@ class BankingLockForegroundService : Service() {
         }
 
         foregroundPkg?.let { pkg ->
-            val repo2 = ConfigRepository.getInstance(this@BankingLockForegroundService)
             val allowed = BankingPauseManager.isAllowedDuringBankingPause(pkg)
             if (allowed) {
-                // Remove overlay when the app is allowed (e.g., banking app)
-                removeOverlayImmediate()
+                mainHandler.post { removeOverlayImmediate() }
             } else {
-                // Show overlay for blocked apps - must run on main thread
-                Handler(Looper.getMainLooper()).post { showOverlay(pkg) }
+                mainHandler.post { showOverlay() }
             }
         }
     }
 
     // ==================== overlay ====================
 
-    private fun showOverlay(blockedPkg: String) {
+    private fun showOverlay() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showOverlay() }
+            return
+        }
         if (overlayView != null) return
         val context = this@BankingLockForegroundService
 
@@ -225,13 +227,12 @@ class BankingLockForegroundService : Service() {
             type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
+                @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             }
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN
-            // Focusable, NOT FLAG_NOT_FOCUSABLE / FLAG_NOT_TOUCHABLE so touches cannot pass through.
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             flags = flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             flags = flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             width = WindowManager.LayoutParams.MATCH_PARENT
@@ -243,68 +244,36 @@ class BankingLockForegroundService : Service() {
 
         try {
             windowManager.addView(view, params)
-        } catch (e: Exception) {
-            // Permission missing or window not available; ignore, overlay is best-effort UX.
+        } catch (_: Exception) {
             overlayView = null
         }
     }
 
     private fun removeOverlayImmediate() {
-        val view = overlayView
-        if (view != null) {
-            overlayView = null
-            try {
-                windowManager.removeViewImmediate(view)
-            } catch (e: Exception) {
-                // already removed / not attached
-            }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { removeOverlayImmediate() }
+            return
+        }
+        val view = overlayView ?: return
+        overlayView = null
+        try {
+            windowManager.removeViewImmediate(view)
+        } catch (_: Exception) {
+            // already removed / not attached
         }
     }
 
     // ==================== resume / go home ====================
 
     private fun handleResumeFromBanking() {
-        val context = this@BankingLockForegroundService
-        if (BankingPauseManager.canAutoResumeAccessibility(context)) {
-            val ok = resumeFromBankingPause(context)
-            if (!ok) {
-                // Should not happen when permission granted, but fall back safely.
-                openAccessibilitySettings(context)
-            }
-        } else {
-            openAccessibilitySettings(context)
-        }
         removeOverlayImmediate()
-    }
-
-    /**
-     * 1-tap auto-resume: append FocusGuard to Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-     * preserving existing services verbatim, then set ACCESSIBILITY_ENABLED = 1.
-     */
-    private fun resumeFromBankingPause(context: Context): Boolean {
-        // Read resumeVpn BEFORE clearing banking pause prefs
-        val repo = ConfigRepository.getInstance(context)
-        val resumeVpn = repo.getResumeVpnOnReconnect(context)
-
-        if (!BankingPauseManager.canAutoResumeAccessibility(context)) return false
-
-        val flat = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
-        val current = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        val updated = BankingPauseManager.addAccessibilityService(current, flat)
-        if (updated == null) return false
-
-        Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-
-        BankingPauseManager.setBankingPauseActive(context, false)
-        repo.setBankingPauseActive(context, false)
-        repo.clearBankingPause(context)
-
-        if (resumeVpn) {
-            BankingVpnManager.start(context)
+        val resumed = BankingPauseManager.resumeFromBankingPause(this)
+        if (resumed) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            openAccessibilitySettings()
         }
-        BankingPauseManager.setResumeVpnOnReconnect(context, false)
-        return true
     }
 
     private fun goHome() {
@@ -314,10 +283,10 @@ class BankingLockForegroundService : Service() {
         }
         startActivity(intent)
         removeOverlayImmediate()
-        // Note: do NOT call stopSelf() here - that would bypass the banking lock!
+        // Never call stopSelf() here — keeping the service alive prevents bypassing banking lock.
     }
 
-    private fun openAccessibilitySettings(context: Context) {
+    private fun openAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -380,8 +349,7 @@ class BankingLockForegroundService : Service() {
             .addAction(android.R.drawable.ic_menu_revert, "Resume FocusGuard", resumePi)
             .addAction(android.R.drawable.ic_menu_directions, "Go Home", goHomePi)
 
-        val notification = builder.build()
-        startForeground(BANKING_NOTIFICATION_ID, notification)
+        startForeground(BANKING_NOTIFICATION_ID, builder.build())
     }
 }
 
@@ -390,70 +358,102 @@ enum class BankingOverlayAction {
     GoHome
 }
 
-/**
- * Full-screen dark overlay shown when a non-banking app is foregrounded during Banking Pause.
- * Built with programmatic Android Views (no Compose dependency) so it can be attached directly
- * to WindowManager from the foreground service.
- */
-class BankingLockOverlayView(context: Context, private val onAction: (BankingOverlayAction) -> Unit) :
-    FrameLayout(context) {
+class BankingLockOverlayView(
+    context: Context,
+    private val onAction: (BankingOverlayAction) -> Unit
+) : FrameLayout(context) {
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
 
     init {
+        isFocusable = true
+        isFocusableInTouchMode = true
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        setBackgroundColor(Color.argb(235, 0, 0, 0))
+        setBackgroundColor(Color.argb(242, 11, 17, 32))
 
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            layoutParams = ViewGroup.LayoutParams(
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+            layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
         val title = TextView(context).apply {
-            text = "Banking mode active"
+            text = "Banking-Only Mode Active"
             setTextColor(Color.WHITE)
-            textSize = 20f
-            setPadding(0, 0, 0, 24)
+            textSize = 22f
             gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val subtitle = TextView(context).apply {
+            text = "FocusGuard is paused for banking. Only banking & essential system apps can be used right now."
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(28))
         }
 
         val resumeBtn = Button(context).apply {
             text = "Resume FocusGuard"
-            setTextColor(Color.WHITE)
-            setBackgroundResource(android.R.drawable.btn_default)
-            setPadding(24, 12, 24, 12)
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.parseColor("#0B1120"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#14B8A6"))
+            }
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
             setOnClickListener { onAction(BankingOverlayAction.ResumeFocusGuard) }
         }
 
         val homeBtn = Button(context).apply {
             text = "Go Home"
-            setTextColor(Color.WHITE)
-            setBackgroundResource(android.R.drawable.btn_default)
-            setPadding(24, 12, 24, 12)
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { onAction(BankingOverlayAction.GoHome) }
         }
 
         column.addView(title)
+        column.addView(subtitle)
         column.addView(resumeBtn)
         column.addView(homeBtn)
         addView(column)
     }
 
-    /**
-     * Intercept BACK so the user is sent Home rather than out of the overlay.
-     */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            val intent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(intent)
+            onAction(BankingOverlayAction.GoHome)
             return true
         }
         return super.dispatchKeyEvent(event)

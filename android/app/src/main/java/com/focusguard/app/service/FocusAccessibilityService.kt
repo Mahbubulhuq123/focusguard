@@ -618,7 +618,13 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        if (instance === this) instance = null
         cancelYoutubeTimers()
         mainHandler.removeCallbacksAndMessages(null)
         verifyExecutor.shutdownNow()

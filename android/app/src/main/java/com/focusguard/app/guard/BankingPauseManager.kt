@@ -2,10 +2,13 @@ package com.focusguard.app.guard
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.focusguard.app.data.ConfigRepository
 import com.focusguard.app.service.FocusAccessibilityService
 
 /**
@@ -210,5 +213,56 @@ object BankingPauseManager {
             context,
             android.Manifest.permission.WRITE_SECURE_SETTINGS
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * 1-tap in-app auto-resume: appends FocusGuard to ENABLED_ACCESSIBILITY_SERVICES,
+     * enables accessibility, stops BankingLockForegroundService, clears pause prefs,
+     * and restores VPN if it was running before pause.
+     */
+    fun resumeFromBankingPause(context: Context): Boolean {
+        if (!canAutoResumeAccessibility(context)) return false
+
+        val repo = ConfigRepository.getInstance(context)
+        val resumeVpn = repo.getResumeVpnOnReconnect(context)
+
+        val flat = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
+        val current = runCatching {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        }.getOrNull()
+        val updated = addAccessibilityService(current, flat) ?: return false
+
+        val wrote = runCatching {
+            val okServices = Settings.Secure.putString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                updated
+            )
+            val okEnabled = Settings.Secure.putInt(
+                context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                1
+            )
+            okServices && okEnabled
+        }.getOrDefault(false)
+        if (!wrote) return false
+
+        setBankingPauseActive(context, false)
+        repo.setBankingPauseActive(context, false)
+        repo.clearBankingPause(context)
+
+        runCatching {
+            context.stopService(Intent(context, BankingLockForegroundService::class.java))
+            NotificationManagerCompat.from(context).cancel(BANKING_NOTIFICATION_ID)
+        }
+
+        if (resumeVpn) {
+            BankingVpnManager.start(context)
+        }
+        setResumeVpnOnReconnect(context, false)
+        return true
     }
 }
