@@ -26,6 +26,8 @@ import com.focusguard.app.core.YoutubeDecision
 import com.focusguard.app.core.YoutubeEducationFilter
 import com.focusguard.app.core.YoutubeScanSession
 import com.focusguard.app.data.ConfigRepository
+import com.focusguard.app.guard.BankingPauseManager
+import com.focusguard.app.guard.BankingVpnManager
 import com.focusguard.app.model.ActiveStatus
 import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.ui.BlockedActivity
@@ -35,6 +37,9 @@ import com.focusguard.app.ui.PermissionHelper
 class FocusAccessibilityService : AccessibilityService() {
 
     companion object {
+        @Volatile
+        var instance: FocusAccessibilityService? = null
+
         val BROWSER_PACKAGES = setOf(
             "com.android.chrome",
             "com.brave.browser",
@@ -133,6 +138,15 @@ class FocusAccessibilityService : AccessibilityService() {
         ): Boolean {
             if (pkg !in SETTINGS_PACKAGES) return false
             if (!joinedLowerText.contains("focusguard")) return false
+
+            // Allow Android Settings' "Usage data access" / "Allow usage tracking" screen when
+            // no danger words are present, so users can grant Usage access while Uninstall
+            // Protection is ON (needed before pausing for banking).
+            if (BankingPauseManager.isUsageDataAccessSettingsScreen(pkg, joinedLowerText) &&
+                !BankingPauseManager.isDangerousSettingsText(joinedLowerText)
+            ) {
+                return false
+            }
             // Never block activating Device Admin when it is NOT yet active (tightening protection).
             if (!isDeviceAdminActive && pkg == "com.android.settings") {
                 val cls = className.lowercase()
@@ -273,7 +287,24 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         refreshDiscoveredYoutubePackagesIfNeeded(System.currentTimeMillis())
+
+        // When accessibility comes back after a Banking Pause, stop the lock service,
+        // clear the banking-pause flag/notification, and restore VPN if it was active.
+        // IMPORTANT: Read resumeVpn BEFORE clearing banking pause prefs.
+        val repo = ConfigRepository.getInstance(this)
+        if (repo.isBankingPauseActive(this)) {
+            val resumeVpn = repo.getResumeVpnOnReconnect(this)
+            repo.setBankingPauseActive(this, false)
+            repo.clearBankingPause(this)
+            if (resumeVpn) {
+                BankingVpnManager.start(this)
+            }
+            repo.setResumeVpnOnReconnect(this, false)
+            // Stop the BankingLockForegroundService when accessibility reconnects
+            stopService(Intent(this, BankingLockForegroundService::class.java))
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

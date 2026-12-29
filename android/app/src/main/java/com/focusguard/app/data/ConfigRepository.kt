@@ -7,6 +7,7 @@ import com.focusguard.app.core.OtpManager
 import com.focusguard.app.core.RelayClient
 import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.core.SecurityManager
+import com.focusguard.app.guard.BankingPauseManager
 import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.model.PartnerConfig
 import com.focusguard.app.model.ProtectionMode
@@ -201,6 +202,26 @@ class ConfigRepository private constructor(context: Context) {
             )
         )
         lockNow()
+    }
+
+    // --- Banking Pause persistence (SharedPreferences-backed, not part of config JSON) ---
+
+    fun isBankingPauseActive(context: Context): Boolean =
+        BankingPauseManager.isBankingPauseActive(context)
+
+    fun setBankingPauseActive(context: Context, active: Boolean) {
+        BankingPauseManager.setBankingPauseActive(context, active)
+    }
+
+    fun getResumeVpnOnReconnect(context: Context): Boolean =
+        BankingPauseManager.getResumeVpnOnReconnect(context)
+
+    fun setResumeVpnOnReconnect(context: Context, resume: Boolean) {
+        BankingPauseManager.setResumeVpnOnReconnect(context, resume)
+    }
+
+    fun clearBankingPause(context: Context) {
+        BankingPauseManager.clearBankingPause(context)
     }
 
     /** Sends a 6-digit OTP to the active Accountability Partner for unlock or uninstall. */

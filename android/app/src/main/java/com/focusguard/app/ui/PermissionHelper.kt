@@ -48,6 +48,19 @@ object PermissionHelper {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    /** Returns true if the user has granted "Draw over other apps" permission. */
+    fun isOverlayPermissionGranted(context: Context): Boolean =
+        Settings.canDrawOverlays(context)
+
+    /** Opens the system settings page for managing "Draw over other apps" permission. */
+    fun openOverlaySettings(context: Context) {
+        context.startActivity(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                .setData(Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
     fun isDeviceAdminActive(context: Context): Boolean {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
         return dpm.isAdminActive(ComponentName(context, FocusDeviceAdminReceiver::class.java))
