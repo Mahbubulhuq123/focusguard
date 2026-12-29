@@ -34,12 +34,18 @@ import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.ui.BlockedActivity
 import com.focusguard.app.ui.MainActivity
 import com.focusguard.app.ui.PermissionHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class FocusAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
         var instance: FocusAccessibilityService? = null
+
+        private val _isRunningFlow = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
 
         val BROWSER_PACKAGES = setOf(
             "com.android.chrome",
@@ -54,6 +60,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
         private val SETTINGS_PACKAGES = setOf(
             "com.android.settings",
+            "com.samsung.accessibility",
             "com.google.android.packageinstaller",
             "com.android.packageinstaller"
         )
@@ -138,6 +145,21 @@ class FocusAccessibilityService : AccessibilityService() {
             inDeviceAdminActivationGrace: Boolean
         ): Boolean {
             if (pkg !in SETTINGS_PACKAGES) return false
+
+            val cls = className.lowercase()
+            if (pkg == "com.android.settings") {
+                val isDevSettingsClass = cls.contains("developmentsettings") ||
+                    cls.contains("devopts") ||
+                    cls.contains("wirelessdebugging") ||
+                    cls.contains("adbwireless")
+                val hasAdbDangerText = joinedLowerText.contains("usb debugging") ||
+                    joinedLowerText.contains("wireless debugging") ||
+                    joinedLowerText.contains("revoke usb debugging") ||
+                    joinedLowerText.contains("adb debugging") ||
+                    joinedLowerText.contains("oem unlocking")
+                if (isDevSettingsClass || hasAdbDangerText) return true
+            }
+
             if (!joinedLowerText.contains("focusguard")) return false
 
             // Allow Android Settings' "Usage data access" / "Allow usage tracking" screen when
@@ -150,7 +172,6 @@ class FocusAccessibilityService : AccessibilityService() {
             }
             // Never block activating Device Admin when it is NOT yet active (tightening protection).
             if (!isDeviceAdminActive && pkg == "com.android.settings") {
-                val cls = className.lowercase()
                 val isAdminActivateActivity = cls.contains("deviceadminadd") || cls.contains("deviceadminsettings")
                 val hasDeactivate = joinedLowerText.contains("deactivate")
                 val hasOtherDanger = joinedLowerText.contains("force stop") ||
@@ -169,7 +190,16 @@ class FocusAccessibilityService : AccessibilityService() {
                 joinedLowerText.contains("force stop") ||
                 joinedLowerText.contains("deactivate") ||
                 joinedLowerText.contains("device admin") ||
-                joinedLowerText.contains("accessibility")
+                joinedLowerText.contains("accessibility") ||
+                joinedLowerText.contains("clear data") ||
+                joinedLowerText.contains("clear storage")
+        }
+
+        internal fun shouldBlockSafeModePrompt(pkg: String, joinedLowerText: String): Boolean {
+            if (pkg != "com.android.systemui" && pkg != "android") return false
+            return joinedLowerText.contains("safe mode") ||
+                joinedLowerText.contains("reboot to safe mode") ||
+                joinedLowerText.contains("restart in safe mode")
         }
     }
 
@@ -289,6 +319,7 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        _isRunningFlow.value = true
         refreshDiscoveredYoutubePackagesIfNeeded(System.currentTimeMillis())
 
         // When accessibility comes back after a Banking Pause, stop the lock service,
@@ -343,35 +374,58 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         // 1. Uninstall & Settings Tamper Shield when uninstall protection is enabled & locked
-        if (config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked && !repo.isUnlockedNow(now) && pkg in SETTINGS_PACKAGES) {
-            val root = rootInActiveWindow ?: return
-            val texts = mutableListOf<String>()
-            collectNodeTexts(root, texts, maxNodes = 80)
-            val joined = texts.joinToString(" ").lowercase()
-            val effectiveClassName = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                eventClassName
-            } else {
-                lastSettingsWindowClassName.ifEmpty { eventClassName }
-            }
-            if (shouldBlockSettingsTamper(
-                    pkg = pkg,
-                    className = effectiveClassName,
-                    joinedLowerText = joined,
-                    isDeviceAdminActive = PermissionHelper.isDeviceAdminActive(this),
-                    inDeviceAdminActivationGrace = PermissionHelper.isWithinDeviceAdminActivationGrace(now)
-                )
-            ) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                if (now - lastTamperAlertMs > ALERT_COOLDOWN_MS) {
-                    lastTamperAlertMs = now
-                    repo.sendAlertAsync("uninstall")
+        if (config.setupCompleted && config.uninstallProtectionEnabled && config.protectionLocked && !repo.isUnlockedNow(now)) {
+            if (pkg == "com.android.systemui" || pkg == "android") {
+                val root = rootInActiveWindow
+                if (root != null) {
+                    val texts = mutableListOf<String>()
+                    collectNodeTexts(root, texts, maxNodes = 40)
+                    val joined = texts.joinToString(" ").lowercase()
+                    if (shouldBlockSafeModePrompt(pkg, joined)) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                        if (now - lastTamperAlertMs > ALERT_COOLDOWN_MS) {
+                            lastTamperAlertMs = now
+                            repo.sendAlertAsync("uninstall")
+                        }
+                        val unlockIntent = Intent(this, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra("open_unlock", true)
+                        }
+                        startActivity(unlockIntent)
+                        return
+                    }
                 }
-                val unlockIntent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra("open_unlock", true)
+            } else if (pkg in SETTINGS_PACKAGES) {
+                val root = rootInActiveWindow ?: return
+                val texts = mutableListOf<String>()
+                collectNodeTexts(root, texts, maxNodes = 80)
+                val joined = texts.joinToString(" ").lowercase()
+                val effectiveClassName = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    eventClassName
+                } else {
+                    lastSettingsWindowClassName.ifEmpty { eventClassName }
                 }
-                startActivity(unlockIntent)
-                return
+                if (shouldBlockSettingsTamper(
+                        pkg = pkg,
+                        className = effectiveClassName,
+                        joinedLowerText = joined,
+                        isDeviceAdminActive = PermissionHelper.isDeviceAdminActive(this),
+                        inDeviceAdminActivationGrace = PermissionHelper.isWithinDeviceAdminActivationGrace(now)
+                    )
+                ) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    if (now - lastTamperAlertMs > ALERT_COOLDOWN_MS) {
+                        lastTamperAlertMs = now
+                        repo.sendAlertAsync("uninstall")
+                    }
+                    val unlockIntent = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra("open_unlock", true)
+                    }
+                    startActivity(unlockIntent)
+                    return
+                }
             }
         }
 
@@ -619,12 +673,18 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            _isRunningFlow.value = false
+        }
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            _isRunningFlow.value = false
+        }
         cancelYoutubeTimers()
         mainHandler.removeCallbacksAndMessages(null)
         verifyExecutor.shutdownNow()

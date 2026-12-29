@@ -17,6 +17,7 @@ import com.focusguard.app.core.SchedulerEngine
 import com.focusguard.app.data.ConfigRepository
 import com.focusguard.app.model.UsageScope
 import com.focusguard.app.ui.MainActivity
+import com.focusguard.app.ui.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +32,8 @@ class UsageMonitorService : Service() {
         private const val CHANNEL_ID = "focusguard_shield"
         private const val NOTIFICATION_ID = 1042
         private const val POLL_INTERVAL_MS = 30_000L
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val FORCE_REBIND_GRACE_MS = 20_000L
 
         fun start(context: Context) {
             val intent = Intent(context, UsageMonitorService::class.java)
@@ -52,6 +55,26 @@ class UsageMonitorService : Service() {
             while (isActive) {
                 runCatching { tickUsageAndStatus() }
                 delay(POLL_INTERVAL_MS)
+            }
+        }
+        val startedAtMs = System.currentTimeMillis()
+        scope.launch {
+            while (isActive) {
+                runCatching {
+                    val repo = ConfigRepository.getInstance(this@UsageMonitorService)
+                    val cfg = repo.config.value
+                    val unlocked = repo.isUnlockedNow()
+                    val bankingPaused = repo.isBankingPauseActive(this@UsageMonitorService)
+                    PermissionHelper.syncUninstallHardening(this@UsageMonitorService, cfg, unlocked)
+                    PermissionHelper.ensureAccessibilitySelfHeal(
+                        context = this@UsageMonitorService,
+                        config = cfg,
+                        unlocked = unlocked,
+                        bankingPauseActive = bankingPaused,
+                        allowForceRebind = System.currentTimeMillis() - startedAtMs >= FORCE_REBIND_GRACE_MS
+                    )
+                }
+                delay(WATCHDOG_INTERVAL_MS)
             }
         }
     }

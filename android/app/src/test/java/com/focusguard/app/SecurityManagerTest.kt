@@ -69,9 +69,14 @@ class SecurityManagerTest {
         val fresh = FocusConfig()
         assertFalse(fresh.uninstallProtectionEnabled)
         assertFalse(fresh.protectionLocked)
+        assertFalse(fresh.blockAdbWhenLocked)
 
         val roundTrip = FocusConfig.fromJson(fresh.toJson())
         assertFalse(roundTrip.uninstallProtectionEnabled)
+        assertFalse(roundTrip.blockAdbWhenLocked)
+
+        val withAdbBlocked = FocusConfig.fromJson(fresh.copy(blockAdbWhenLocked = true).toJson())
+        assertTrue(withAdbBlocked.blockAdbWhenLocked)
 
         // Legacy v1.1.x config without uninstallProtectionEnabled key (and with old recoveryHash/recoverySalt) stays protected
         val legacyJson = JSONObject(

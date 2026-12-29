@@ -62,6 +62,8 @@ class BankingLockForegroundService : Service() {
     private var currentForegroundPkg: String? = null
     private var lastQueryMs: Long = 0L
     private var lastEventTimestampMs: Long = 0L
+    @Volatile
+    private var ignoreBlockedUntilMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -167,9 +169,11 @@ class BankingLockForegroundService : Service() {
                 when (ev.eventType) {
                     android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED,
                     android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                        foregroundPkg = pkg
-                        lastEventTimestampMs = ev.timeStamp
-                        currentForegroundPkg = pkg
+                        if (ev.timeStamp >= lastEventTimestampMs) {
+                            foregroundPkg = pkg
+                            lastEventTimestampMs = ev.timeStamp
+                            currentForegroundPkg = pkg
+                        }
                     }
                 }
             }
@@ -199,7 +203,7 @@ class BankingLockForegroundService : Service() {
             val allowed = BankingPauseManager.isAllowedDuringBankingPause(pkg)
             if (allowed) {
                 mainHandler.post { removeOverlayImmediate() }
-            } else {
+            } else if (System.currentTimeMillis() >= ignoreBlockedUntilMs) {
                 mainHandler.post { showOverlay() }
             }
         }
@@ -230,11 +234,7 @@ class BankingLockForegroundService : Service() {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             }
-            flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            flags = flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            flags = flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             width = WindowManager.LayoutParams.MATCH_PARENT
             height = WindowManager.LayoutParams.MATCH_PARENT
             format = android.graphics.PixelFormat.TRANSLUCENT
@@ -277,6 +277,10 @@ class BankingLockForegroundService : Service() {
     }
 
     private fun goHome() {
+        val now = System.currentTimeMillis()
+        lastEventTimestampMs = now
+        currentForegroundPkg = null
+        ignoreBlockedUntilMs = now + 600L
         val intent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK

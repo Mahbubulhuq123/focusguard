@@ -9,9 +9,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Process
+import android.os.UserManager
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.focusguard.app.admin.FocusDeviceAdminReceiver
+import com.focusguard.app.guard.BankingPauseManager
+import com.focusguard.app.model.FocusConfig
 import com.focusguard.app.service.FocusAccessibilityService
 import java.io.File
 
@@ -21,6 +24,9 @@ object PermissionHelper {
 
     @Volatile
     private var deviceAdminActivationGraceUntilMs: Long = 0L
+
+    @Volatile
+    private var lastForceRebindMs: Long = 0L
 
     fun markDeviceAdminActivationRequested(nowMs: Long = System.currentTimeMillis()) {
         deviceAdminActivationGraceUntilMs = nowMs + DEVICE_ADMIN_ACTIVATION_GRACE_MS
@@ -69,6 +75,111 @@ object PermissionHelper {
     fun isDeviceAdminActive(context: Context): Boolean {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
         return dpm.isAdminActive(ComponentName(context, FocusDeviceAdminReceiver::class.java))
+    }
+
+    fun isDeviceOwner(context: Context): Boolean {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        return dpm.isDeviceOwnerApp(context.packageName)
+    }
+
+    fun isUninstallBlockedByDeviceOwner(context: Context): Boolean {
+        if (!isDeviceOwner(context)) return false
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        val comp = ComponentName(context, FocusDeviceAdminReceiver::class.java)
+        return runCatching { dpm.isUninstallBlocked(comp, context.packageName) }.getOrDefault(false)
+    }
+
+    fun deactivateDeviceOwner(context: Context): Boolean {
+        if (!isDeviceOwner(context)) return false
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        val comp = ComponentName(context, FocusDeviceAdminReceiver::class.java)
+        runCatching { dpm.setUninstallBlocked(comp, context.packageName, false) }
+        runCatching { dpm.clearUserRestriction(comp, UserManager.DISALLOW_SAFE_BOOT) }
+        runCatching { dpm.clearUserRestriction(comp, UserManager.DISALLOW_DEBUGGING_FEATURES) }
+        @Suppress("DEPRECATION")
+        return runCatching {
+            dpm.clearDeviceOwnerApp(context.packageName)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Synchronizes OS-level uninstall/safe-boot/ADB hardening with the current lock state.
+     * - When Device Owner: applies setUninstallBlocked, DISALLOW_SAFE_BOOT, and optionally DISALLOW_DEBUGGING_FEATURES.
+     * - When not Device Owner and blockAdbWhenLocked is ON: disables ADB / wireless ADB / dev options via WRITE_SECURE_SETTINGS.
+     */
+    fun syncUninstallHardening(context: Context, config: FocusConfig, unlocked: Boolean) {
+        val shouldLock = config.setupCompleted &&
+            config.uninstallProtectionEnabled &&
+            config.protectionLocked &&
+            !unlocked
+
+        if (isDeviceOwner(context)) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            val comp = ComponentName(context, FocusDeviceAdminReceiver::class.java)
+            if (shouldLock) {
+                runCatching { dpm?.setUninstallBlocked(comp, context.packageName, true) }
+                runCatching { dpm?.addUserRestriction(comp, UserManager.DISALLOW_SAFE_BOOT) }
+                if (config.blockAdbWhenLocked) {
+                    runCatching { dpm?.addUserRestriction(comp, UserManager.DISALLOW_DEBUGGING_FEATURES) }
+                } else {
+                    runCatching { dpm?.clearUserRestriction(comp, UserManager.DISALLOW_DEBUGGING_FEATURES) }
+                }
+            } else {
+                runCatching { dpm?.setUninstallBlocked(comp, context.packageName, false) }
+                runCatching { dpm?.clearUserRestriction(comp, UserManager.DISALLOW_SAFE_BOOT) }
+                runCatching { dpm?.clearUserRestriction(comp, UserManager.DISALLOW_DEBUGGING_FEATURES) }
+            }
+        }
+
+        if (shouldLock && config.blockAdbWhenLocked && BankingPauseManager.canAutoResumeAccessibility(context)) {
+            val cr = context.contentResolver
+            runCatching { Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 0) }
+            runCatching { Settings.Global.putInt(cr, "adb_wifi_enabled", 0) }
+            runCatching { Settings.Global.putInt(cr, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) }
+        }
+    }
+
+    /**
+     * Re-enables FocusGuard's Accessibility Service when locked and not paused for banking.
+     * If enabled in Settings but unbound, optionally triggers a rate-limited rebind (once per 60s).
+     */
+    fun ensureAccessibilitySelfHeal(
+        context: Context,
+        config: FocusConfig,
+        unlocked: Boolean,
+        bankingPauseActive: Boolean,
+        allowForceRebind: Boolean
+    ) {
+        val canAutoResume = BankingPauseManager.canAutoResumeAccessibility(context)
+        val accEnabled = isAccessibilityEnabled(context)
+        if (BankingPauseManager.shouldSelfHealAccessibility(
+                setupCompleted = config.setupCompleted,
+                uninstallProtectionEnabled = config.uninstallProtectionEnabled,
+                protectionLocked = config.protectionLocked,
+                unlocked = unlocked,
+                bankingPauseActive = bankingPauseActive,
+                canAutoResume = canAutoResume,
+                accessibilityEnabled = accEnabled
+            )
+        ) {
+            BankingPauseManager.enableAccessibilityDirect(context, forceRebind = false)
+        } else if (allowForceRebind &&
+            config.setupCompleted &&
+            config.uninstallProtectionEnabled &&
+            config.protectionLocked &&
+            !unlocked &&
+            !bankingPauseActive &&
+            canAutoResume &&
+            accEnabled &&
+            FocusAccessibilityService.instance == null
+        ) {
+            val now = System.currentTimeMillis()
+            if (now - lastForceRebindMs >= 60_000L) {
+                lastForceRebindMs = now
+                BankingPauseManager.enableAccessibilityDirect(context, forceRebind = true)
+            }
+        }
     }
 
     fun openAccessibilitySettings(context: Context) {

@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         val repo = ConfigRepository.getInstance(this)
         if (repo.config.value.setupCompleted) {
             runCatching { UsageMonitorService.start(this) }
+            runCatching { PermissionHelper.syncUninstallHardening(this, repo.config.value, repo.isUnlockedNow()) }
         }
 
         setContent {

@@ -238,6 +238,7 @@ data class PartnerConfig(
 data class FocusConfig(
     val setupCompleted: Boolean = false,
     val uninstallProtectionEnabled: Boolean = false,
+    val blockAdbWhenLocked: Boolean = false,
     val passwordHash: String = "",
     val passwordSalt: String = "",
     val protectionLocked: Boolean = false,
@@ -260,6 +261,7 @@ data class FocusConfig(
     fun toJson(): JSONObject = JSONObject().apply {
         put("setupCompleted", setupCompleted)
         put("uninstallProtectionEnabled", uninstallProtectionEnabled)
+        put("blockAdbWhenLocked", blockAdbWhenLocked)
         put("passwordHash", passwordHash)
         put("passwordSalt", passwordSalt)
         put("protectionLocked", protectionLocked)
@@ -326,6 +328,7 @@ data class FocusConfig(
             return FocusConfig(
                 setupCompleted = setupCompleted,
                 uninstallProtectionEnabled = uninstallProtectionEnabled,
+                blockAdbWhenLocked = obj.optBoolean("blockAdbWhenLocked", false),
                 passwordHash = passwordHash,
                 passwordSalt = obj.optString("passwordSalt", ""),
                 protectionLocked = obj.optBoolean("protectionLocked", uninstallProtectionEnabled),

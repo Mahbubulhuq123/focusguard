@@ -194,6 +194,7 @@ class ConfigRepository private constructor(context: Context) {
             cur.copy(
                 setupCompleted = true,
                 uninstallProtectionEnabled = false,
+                blockAdbWhenLocked = false,
                 protectionLocked = false,
                 partner = PartnerConfig(
                     mode = ProtectionMode.MASTER_PASSWORD,
@@ -202,6 +203,13 @@ class ConfigRepository private constructor(context: Context) {
             )
         )
         lockNow()
+    }
+
+    fun setBlockAdbWhenLocked(enabled: Boolean) {
+        if (!enabled) requireUnlocked()
+        val cur = _config.value
+        if (cur.blockAdbWhenLocked == enabled) return
+        save(cur.copy(blockAdbWhenLocked = enabled))
     }
 
     // --- Banking Pause persistence (SharedPreferences-backed, not part of config JSON) ---

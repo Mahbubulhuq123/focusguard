@@ -68,6 +68,7 @@ object BankingPauseManager {
         "com.samsung.android.onehome",
         "trebuchet",
         "launcher",
+        ".home",
         "galaxyfinder",
         "com.samsung.android.app.galaxyfinder"
     )
@@ -77,6 +78,14 @@ object BankingPauseManager {
         "com.android.settings",
         "com.samsung.accessibility",
         "com.android.permissioncontroller",
+        "permissioncontroller",
+        "inputmethod",
+        "keyboard",
+        "gboard",
+        "honeyboard",
+        "biometrics",
+        "incallui",
+        "dialer",
         "com.android.inputmethod.latin",
         "com.google.android.inputmethod.latin",
         "com.touchtype.swiftkey",
@@ -104,21 +113,21 @@ object BankingPauseManager {
         bankingPrefs(context).getBoolean(KEY_PAUSE_ACTIVE, false)
 
     fun setBankingPauseActive(context: Context, active: Boolean) {
-        bankingPrefs(context).edit().putBoolean(KEY_PAUSE_ACTIVE, active).apply()
+        bankingPrefs(context).edit().putBoolean(KEY_PAUSE_ACTIVE, active).commit()
     }
 
     fun getResumeVpnOnReconnect(context: Context): Boolean =
         bankingPrefs(context).getBoolean(KEY_RESUME_VPN, false)
 
     fun setResumeVpnOnReconnect(context: Context, resume: Boolean) {
-        bankingPrefs(context).edit().putBoolean(KEY_RESUME_VPN, resume).apply()
+        bankingPrefs(context).edit().putBoolean(KEY_RESUME_VPN, resume).commit()
     }
 
     fun clearBankingPause(context: Context) {
         bankingPrefs(context).edit()
             .remove(KEY_PAUSE_ACTIVE)
             .remove(KEY_RESUME_VPN)
-            .apply()
+            .commit()
     }
 
     // --- Pure-JVM decision logic ---
@@ -170,13 +179,21 @@ object BankingPauseManager {
             text.contains("clear data")
     }
 
+    private fun canonicalComponent(entry: String): String {
+        val slash = entry.indexOf('/')
+        if (slash <= 0 || slash == entry.length - 1) return entry
+        val pkg = entry.substring(0, slash)
+        val cls = entry.substring(slash + 1)
+        val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
+        return "$pkg/$fullCls"
+    }
+
     /**
      * Append FocusGuard's accessibility service to the existing enabled-services string,
      * preserving everything verbatim and deduplicating short (.service.Foo) vs full forms.
      *
      * Pure-JVM version: takes the already-flattened component string (no Context needed).
      * Accepts both full form (pkg/.Svc or pkg/cls) and short form (.Svc/.cls).
-     * Returns null if input is null/empty (caller decides).
      */
     fun addAccessibilityService(
         currentEnabledServices: String?,
@@ -185,18 +202,9 @@ object BankingPauseManager {
         val cur = currentEnabledServices?.trim().orEmpty()
         if (cur.isEmpty()) return componentFlat
 
-        fun canonical(entry: String): String {
-            val slash = entry.indexOf('/')
-            if (slash <= 0 || slash == entry.length - 1) return entry
-            val pkg = entry.substring(0, slash)
-            val cls = entry.substring(slash + 1)
-            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
-            return "$pkg/$fullCls"
-        }
-
-        val targetCanon = canonical(componentFlat)
+        val targetCanon = canonicalComponent(componentFlat)
         val existing = cur.split(":").map { it.trim() }.filter { it.isNotEmpty() }
-        if (existing.any { canonical(it) == targetCanon }) {
+        if (existing.any { canonicalComponent(it) == targetCanon }) {
             return cur
         }
         return existing.joinToString(":") + ":$componentFlat"
@@ -208,6 +216,41 @@ object BankingPauseManager {
         serviceComponent: ComponentName
     ): String = addAccessibilityService(currentEnabledServices, serviceComponent.flattenToString())
 
+    /**
+     * Remove a specific accessibility service component from the enabled-services string,
+     * matching short and full forms canonically while preserving all other services verbatim.
+     */
+    fun removeAccessibilityService(
+        currentEnabledServices: String?,
+        componentFlat: String
+    ): String {
+        val cur = currentEnabledServices?.trim().orEmpty()
+        if (cur.isEmpty()) return ""
+        val targetCanon = canonicalComponent(componentFlat)
+        return cur.split(":")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && canonicalComponent(it) != targetCanon }
+            .joinToString(":")
+    }
+
+    /** True when the watchdog should automatically re-enable FocusGuard's accessibility service. */
+    fun shouldSelfHealAccessibility(
+        setupCompleted: Boolean,
+        uninstallProtectionEnabled: Boolean,
+        protectionLocked: Boolean,
+        unlocked: Boolean,
+        bankingPauseActive: Boolean,
+        canAutoResume: Boolean,
+        accessibilityEnabled: Boolean
+    ): Boolean =
+        setupCompleted &&
+            uninstallProtectionEnabled &&
+            protectionLocked &&
+            !unlocked &&
+            !bankingPauseActive &&
+            canAutoResume &&
+            !accessibilityEnabled
+
     fun canAutoResumeAccessibility(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
@@ -216,39 +259,54 @@ object BankingPauseManager {
     }
 
     /**
-     * 1-tap in-app auto-resume: appends FocusGuard to ENABLED_ACCESSIBILITY_SERVICES,
-     * enables accessibility, stops BankingLockForegroundService, clears pause prefs,
-     * and restores VPN if it was running before pause.
+     * Directly enables FocusGuard's accessibility service via WRITE_SECURE_SETTINGS.
+     * When [forceRebind] is true, removes and re-adds the component to trigger Android to rebind.
      */
-    fun resumeFromBankingPause(context: Context): Boolean {
+    fun enableAccessibilityDirect(context: Context, forceRebind: Boolean = false): Boolean {
         if (!canAutoResumeAccessibility(context)) return false
-
-        val repo = ConfigRepository.getInstance(context)
-        val resumeVpn = repo.getResumeVpnOnReconnect(context)
-
+        val cr = context.contentResolver
         val flat = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
         val current = runCatching {
-            Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            )
+            Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         }.getOrNull()
-        val updated = addAccessibilityService(current, flat) ?: return false
 
-        val wrote = runCatching {
+        if (forceRebind) {
+            val removed = removeAccessibilityService(current, flat)
+            if (removed != current?.trim().orEmpty()) {
+                runCatching {
+                    Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, removed)
+                }
+            }
+        }
+
+        val updated = addAccessibilityService(current, flat)
+        return runCatching {
             val okServices = Settings.Secure.putString(
-                context.contentResolver,
+                cr,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 updated
             )
             val okEnabled = Settings.Secure.putInt(
-                context.contentResolver,
+                cr,
                 Settings.Secure.ACCESSIBILITY_ENABLED,
                 1
             )
             okServices && okEnabled
         }.getOrDefault(false)
-        if (!wrote) return false
+    }
+
+    /**
+     * 1-tap in-app auto-resume: appends FocusGuard to ENABLED_ACCESSIBILITY_SERVICES,
+     * enables accessibility, stops BankingLockForegroundService, clears pause prefs,
+     * and restores VPN if it was running before pause.
+     */
+    fun resumeFromBankingPause(context: Context): Boolean {
+        val repo = ConfigRepository.getInstance(context)
+        val resumeVpn = repo.getResumeVpnOnReconnect(context)
+
+        if (!enableAccessibilityDirect(context, forceRebind = (FocusAccessibilityService.instance == null))) {
+            return false
+        }
 
         setBankingPauseActive(context, false)
         repo.setBankingPauseActive(context, false)

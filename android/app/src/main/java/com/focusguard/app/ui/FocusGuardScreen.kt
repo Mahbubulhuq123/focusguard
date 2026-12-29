@@ -303,6 +303,7 @@ fun FocusGuardRoot(
                             OutlinedButton(
                                 onClick = {
                                     repo.lockNow()
+                                    PermissionHelper.syncUninstallHardening(context, repo.config.value, unlocked = false)
                                     showStatus("Settings locked.")
                                 },
                                 border = BorderStroke(1.dp, FgTeal),
@@ -599,7 +600,8 @@ private fun OverviewTab(
         PermissionsCardBody(
             showDeviceAdmin = config.uninstallProtectionEnabled,
             externalRefreshKey = permRefreshKey,
-            onRefresh = { permRefreshKey++ }
+            onRefresh = { permRefreshKey++ },
+            onNotify = onNotify
         )
     }
 
@@ -624,6 +626,7 @@ private fun PauseForBankingCard(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val accRunning by FocusAccessibilityService.isRunningFlow.collectAsState()
     var showPauseDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
@@ -648,6 +651,7 @@ private fun PauseForBankingCard(
     }
 
     val bankingPauseActive = remember(externalRefreshKey) { repo.isBankingPauseActive(context) }
+    val accOk = remember(externalRefreshKey) { PermissionHelper.isAccessibilityEnabled(context) }
     val usageOk = remember(externalRefreshKey) { PermissionHelper.isUsageAccessGranted(context) }
     val overlayOk = remember(externalRefreshKey) { PermissionHelper.isOverlayPermissionGranted(context) }
     val canAutoResume = remember(externalRefreshKey) { BankingPauseManager.canAutoResumeAccessibility(context) }
@@ -660,6 +664,33 @@ private fun PauseForBankingCard(
                 color = FgMuted,
                 fontSize = 12.sp
             )
+            if (!accRunning) {
+                Text(
+                    "Accessibility Blocker is off. Enable it first to use Pause for Banking.",
+                    color = FgAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (canAutoResume) {
+                            val ok = BankingPauseManager.enableAccessibilityDirect(context, forceRebind = accOk)
+                            if (ok) {
+                                onRefresh()
+                                onNotify("Accessibility Blocker enabled in-app.", false)
+                            } else {
+                                PermissionHelper.openAccessibilitySettings(context)
+                            }
+                        } else {
+                            PermissionHelper.openAccessibilitySettings(context)
+                        }
+                    },
+                    border = BorderStroke(1.dp, FgAmber),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Enable Accessibility Blocker", color = FgAmber, fontWeight = FontWeight.SemiBold)
+                }
+            }
             Button(
                 onClick = { showPauseDialog = true },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg),
@@ -740,6 +771,27 @@ private fun PauseForBankingCard(
                         color = FgMuted,
                         fontSize = 13.sp
                     )
+                    if (!accRunning) {
+                        OutlinedButton(
+                            onClick = {
+                                if (canAutoResume) {
+                                    val ok = BankingPauseManager.enableAccessibilityDirect(context, forceRebind = accOk)
+                                    if (ok) {
+                                        onRefresh()
+                                        onNotify("Accessibility Blocker enabled in-app.", false)
+                                    } else {
+                                        PermissionHelper.openAccessibilitySettings(context)
+                                    }
+                                } else {
+                                    PermissionHelper.openAccessibilitySettings(context)
+                                }
+                            },
+                            border = BorderStroke(1.dp, FgAmber),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Enable Accessibility Blocker", color = FgAmber)
+                        }
+                    }
                     if (!usageOk) {
                         OutlinedButton(
                             onClick = { PermissionHelper.openUsageAccessSettings(context) },
@@ -762,13 +814,14 @@ private fun PauseForBankingCard(
             },
             confirmButton = {
                 Button(
-                    enabled = usageOk && overlayOk,
+                    enabled = usageOk && overlayOk && accRunning,
                     onClick = {
                         val svc = FocusAccessibilityService.instance
                         if (!PermissionHelper.isUsageAccessGranted(context) ||
                             !PermissionHelper.isOverlayPermissionGranted(context) ||
                             svc == null
                         ) {
+                            showPauseDialog = false
                             onNotify("Grant Usage access, Overlay, and enable Accessibility first.", true)
                             return@Button
                         }
@@ -800,17 +853,45 @@ private fun PauseForBankingCard(
 private fun PermissionsCardBody(
     showDeviceAdmin: Boolean = true,
     externalRefreshKey: Int = 0,
-    onRefresh: () -> Unit = {}
+    onRefresh: () -> Unit = {},
+    onNotify: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val accRunning by FocusAccessibilityService.isRunningFlow.collectAsState()
     var localRefreshKey by remember { mutableIntStateOf(0) }
     val combinedKey = externalRefreshKey + localRefreshKey
     val accOk = remember(combinedKey) { PermissionHelper.isAccessibilityEnabled(context) }
+    val accActive = accOk && accRunning
+    val canAutoResume = remember(combinedKey) { BankingPauseManager.canAutoResumeAccessibility(context) }
     val usageOk = remember(combinedKey) { PermissionHelper.isUsageAccessGranted(context) }
     val adminOk = remember(combinedKey) { PermissionHelper.isDeviceAdminActive(context) }
 
-    PermRow("Accessibility Blocker (Apps, Web, YouTube)", accOk) {
-        PermissionHelper.openAccessibilitySettings(context)
+    PermRow(
+        label = "Accessibility Blocker (Apps, Web, YouTube)",
+        granted = accActive,
+        statusOverride = when {
+            accActive -> "Active"
+            accOk && !accRunning -> "Reconnecting..."
+            else -> "Not enabled"
+        }
+    ) {
+        if (canAutoResume) {
+            val ok = BankingPauseManager.enableAccessibilityDirect(context, forceRebind = accOk && !accRunning)
+            if (ok) {
+                if (repoIsBankingPauseActive(context)) {
+                    BankingPauseManager.setBankingPauseActive(context, false)
+                    BankingPauseManager.clearBankingPause(context)
+                    runCatching {
+                        context.stopService(Intent(context, BankingLockForegroundService::class.java))
+                    }
+                }
+                onNotify("Accessibility Blocker enabled in-app.", false)
+            } else {
+                PermissionHelper.openAccessibilitySettings(context)
+            }
+        } else {
+            PermissionHelper.openAccessibilitySettings(context)
+        }
         localRefreshKey++
         onRefresh()
     }
@@ -834,8 +915,11 @@ private fun PermissionsCardBody(
     }
 }
 
+private fun repoIsBankingPauseActive(context: Context): Boolean =
+    ConfigRepository.getInstance(context).isBankingPauseActive(context)
+
 @Composable
-private fun PermRow(label: String, granted: Boolean, onFix: () -> Unit) {
+private fun PermRow(label: String, granted: Boolean, statusOverride: String? = null, onFix: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -844,7 +928,7 @@ private fun PermRow(label: String, granted: Boolean, onFix: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(label, color = FgText, fontSize = 13.sp)
             Text(
-                if (granted) "Active" else "Not enabled",
+                statusOverride ?: if (granted) "Active" else "Not enabled",
                 color = if (granted) FgTeal else FgAmber,
                 fontSize = 11.sp
             )
@@ -1781,11 +1865,13 @@ private fun ShieldTab(
     var enablingProtectionFlow by remember { mutableStateOf(false) }
     var confirmEnableProtection by remember { mutableStateOf(false) }
     var adminActive by remember { mutableStateOf(PermissionHelper.isDeviceAdminActive(context)) }
+    var deviceOwnerActive by remember { mutableStateOf(PermissionHelper.isDeviceOwner(context)) }
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         val nowActive = PermissionHelper.isDeviceAdminActive(context)
         adminActive = nowActive
+        deviceOwnerActive = PermissionHelper.isDeviceOwner(context)
         if (nowActive) {
             onNotify("Device Admin Uninstall Protection enabled!", false)
         }
@@ -1795,6 +1881,7 @@ private fun ShieldTab(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 adminActive = PermissionHelper.isDeviceAdminActive(context)
+                deviceOwnerActive = PermissionHelper.isDeviceOwner(context)
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -1918,8 +2005,10 @@ private fun ShieldTab(
                         ) {
                             runCatching {
                                 repo.disableUninstallProtection()
+                                PermissionHelper.syncUninstallHardening(context, repo.config.value, unlocked = true)
                                 PermissionHelper.deactivateDeviceAdmin(context)
                                 adminActive = PermissionHelper.isDeviceAdminActive(context)
+                                deviceOwnerActive = PermissionHelper.isDeviceOwner(context)
                             }
                                 .onSuccess { onNotify("Uninstall Protection is now OFF.", false) }
                                 .onFailure { onNotify(it.message ?: "Could not disable protection.", true) }
@@ -1949,13 +2038,18 @@ private fun ShieldTab(
         )
     }
 
-    if (config.uninstallProtectionEnabled || adminActive) {
+    if (config.uninstallProtectionEnabled || adminActive || deviceOwnerActive) {
         SectionCard("Device Admin Uninstall Shield & Emergency Escape") {
             Text(
                 if (adminActive) "Device Admin Uninstall Protection: ENABLED" else "Device Admin Uninstall Protection: NOT ENABLED",
                 color = if (adminActive) FgTeal else FgAmber,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "Active Device Admin blocks adb uninstall, pm uninstall, pm disable-user, and dpm remove-active-admin.",
+                color = FgMuted,
+                fontSize = 11.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!adminActive) {
@@ -1988,6 +2082,97 @@ private fun ShieldTab(
                         Text("Deactivate Device Admin", color = FgDanger)
                     }
                 }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text("Safe Mode & ADB Uninstall Protection", color = FgText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (deviceOwnerActive) {
+                Text(
+                    "Device Owner (OS Safe Mode & Uninstall Block): ENABLED",
+                    color = FgTeal,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (config.uninstallProtectionEnabled && !unlocked) {
+                            onNotify("Unlock FocusGuard first before deactivating Device Owner.", true)
+                            onRequireUnlock()
+                        } else {
+                            onConfirmAction(
+                                "Deactivate Device Owner?",
+                                "This removes OS-level Safe Mode and uninstall blocking.\nTake 10 seconds to make sure.",
+                                "Yes, Deactivate"
+                            ) {
+                                val ok = PermissionHelper.deactivateDeviceOwner(context)
+                                deviceOwnerActive = PermissionHelper.isDeviceOwner(context)
+                                onNotify(
+                                    if (ok) "Device Owner deactivated." else "Could not deactivate Device Owner.",
+                                    !ok
+                                )
+                            }
+                        }
+                    },
+                    border = BorderStroke(1.dp, FgDanger)
+                ) {
+                    Text("Deactivate Device Owner", color = FgDanger)
+                }
+            } else {
+                Text(
+                    "Device Owner (Blocks Hardware Safe Mode): NOT ENABLED",
+                    color = FgAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    "To block hardware-button Safe Mode at the OS level, provision once via ADB (Android requires temporarily removing signed-in accounts first): adb shell dpm set-device-owner com.focusguard.app/.admin.FocusDeviceAdminReceiver",
+                    color = FgMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Block USB & Wireless ADB Connections", color = FgText, fontSize = 13.sp)
+                    Text(
+                        "Auto-disables USB & Wireless Debugging while Uninstall Protection is ON (requires WRITE_SECURE_SETTINGS or Device Owner).",
+                        color = FgMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = config.blockAdbWhenLocked,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            runCatching {
+                                repo.setBlockAdbWhenLocked(true)
+                                PermissionHelper.syncUninstallHardening(context, repo.config.value, repo.isUnlockedNow())
+                            }.onSuccess {
+                                onNotify("ADB & Wireless Debugging blocking enabled while locked.", false)
+                            }.onFailure {
+                                onNotify(it.message ?: "Failed to update ADB lock.", true)
+                            }
+                        } else {
+                            if (config.uninstallProtectionEnabled && !unlocked) {
+                                onNotify("Unlock FocusGuard first before disabling ADB blocking.", true)
+                                onRequireUnlock()
+                            } else {
+                                runCatching {
+                                    repo.setBlockAdbWhenLocked(false)
+                                    PermissionHelper.syncUninstallHardening(context, repo.config.value, repo.isUnlockedNow())
+                                }.onSuccess {
+                                    onNotify("ADB blocking turned off.", false)
+                                }.onFailure {
+                                    onNotify(it.message ?: "Failed to update ADB lock.", true)
+                                }
+                            }
+                        }
+                    }
+                )
             }
 
             if (config.uninstallProtectionEnabled && config.partner.isPartnerActive()) {
@@ -2106,6 +2291,7 @@ private fun PartnerSetupWidget(
                         }
                         runCatching { repo.enableMasterPasswordProtection(masterPass1) }
                             .onSuccess {
+                                PermissionHelper.syncUninstallHardening(context, repo.config.value, unlocked = false)
                                 masterPass1 = ""
                                 masterPass2 = ""
                                 onProtectionActivated?.invoke()
@@ -2234,6 +2420,7 @@ private fun PartnerSetupWidget(
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
                         .onSuccess {
+                            PermissionHelper.syncUninstallHardening(context, repo.config.value, repo.isUnlockedNow())
                             otpCode = ""
                             awaitingVerify = false
                             onProtectionActivated?.invoke()
@@ -2291,6 +2478,7 @@ private fun PartnerSetupWidget(
                 OtpVerifyRow(otpCode, { otpCode = it }, busy) {
                     runCatching { repo.confirmPartnerSetup(otpCode) }
                         .onSuccess {
+                            PermissionHelper.syncUninstallHardening(context, repo.config.value, repo.isUnlockedNow())
                             otpCode = ""
                             awaitingVerify = false
                             onProtectionActivated?.invoke()
@@ -2411,6 +2599,7 @@ private fun UnlockDialog(
     onDismiss: () -> Unit,
     onSuccess: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val partnerMode = config.partner.isPartnerActive()
     var secret by remember { mutableStateOf("") }
@@ -2470,7 +2659,10 @@ private fun UnlockDialog(
             Button(
                 onClick = {
                     runCatching { repo.unlock(secret) }
-                        .onSuccess { onSuccess(it) }
+                        .onSuccess {
+                            PermissionHelper.syncUninstallHardening(context, repo.config.value, unlocked = true)
+                            onSuccess(it)
+                        }
                         .onFailure { infoMsg = it.message ?: "Unlock failed." }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = FgTeal, contentColor = FgBg)
