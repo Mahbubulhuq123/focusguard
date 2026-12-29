@@ -135,8 +135,8 @@ object BankingPauseManager {
         val lower = packageName.trim().lowercase()
         if (lower.isEmpty()) return false
 
-        // Own app + companion guard app (user can pause/resume both for NexusPay)
-        if (lower == FOCUSGUARD_PKG || lower == SAVEGAZE_PKG) return true
+        // Own app + companion guard app + core Android OS
+        if (lower == FOCUSGUARD_PKG || lower == SAVEGAZE_PKG || lower == "android") return true
 
         // Trusted banking / MFS packages
         if (lower in BANKING_PACKAGES) return true
@@ -175,34 +175,35 @@ object BankingPauseManager {
      * Accepts both full form (pkg/.Svc or pkg/cls) and short form (.Svc/.cls).
      * Returns null if input is null/empty (caller decides).
      */
-    @JvmOverloads
     fun addAccessibilityService(
         currentEnabledServices: String?,
         componentFlat: String
-    ): String? {
-        val cur = currentEnabledServices ?: return componentFlat
-        val trimmed = cur.trim()
-        if (trimmed.isEmpty()) return componentFlat
+    ): String {
+        val cur = currentEnabledServices?.trim().orEmpty()
+        if (cur.isEmpty()) return componentFlat
 
-        val targetFlat = componentFlat
-        val targetShort = targetFlat.substringAfterLast('.')
-
-        val existing = trimmed.split(":").map { it.trim() }.filter { it.isNotEmpty() }
-        val existingShorts = existing.map { it.substringAfterLast('.') }.toSet()
-
-        // Append only if neither the exact full form nor its short form is already present.
-        if (targetFlat !in existing && targetShort !in existingShorts) {
-            return existing.joinToString(":") + ":$targetFlat"
+        fun canonical(entry: String): String {
+            val slash = entry.indexOf('/')
+            if (slash <= 0 || slash == entry.length - 1) return entry
+            val pkg = entry.substring(0, slash)
+            val cls = entry.substring(slash + 1)
+            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
+            return "$pkg/$fullCls"
         }
-        return trimmed
+
+        val targetCanon = canonical(componentFlat)
+        val existing = cur.split(":").map { it.trim() }.filter { it.isNotEmpty() }
+        if (existing.any { canonical(it) == targetCanon }) {
+            return cur
+        }
+        return existing.joinToString(":") + ":$componentFlat"
     }
 
     /** Overload that accepts a ComponentName (Android API wrapper). */
-    @JvmOverloads
     fun addAccessibilityService(
         currentEnabledServices: String?,
         serviceComponent: ComponentName
-    ): String? = addAccessibilityService(currentEnabledServices, serviceComponent.flattenToString())
+    ): String = addAccessibilityService(currentEnabledServices, serviceComponent.flattenToString())
 
     fun canAutoResumeAccessibility(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(

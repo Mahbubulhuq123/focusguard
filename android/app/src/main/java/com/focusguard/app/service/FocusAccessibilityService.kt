@@ -26,6 +26,7 @@ import com.focusguard.app.core.YoutubeDecision
 import com.focusguard.app.core.YoutubeEducationFilter
 import com.focusguard.app.core.YoutubeScanSession
 import com.focusguard.app.data.ConfigRepository
+import com.focusguard.app.guard.BankingLockForegroundService
 import com.focusguard.app.guard.BankingPauseManager
 import com.focusguard.app.guard.BankingVpnManager
 import com.focusguard.app.model.ActiveStatus

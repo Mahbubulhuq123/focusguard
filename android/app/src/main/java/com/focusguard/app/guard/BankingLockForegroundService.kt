@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
@@ -89,11 +91,11 @@ class BankingLockForegroundService : Service() {
                 val pkg = ev.packageName ?: continue
                 when (ev.eventType) {
                     android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        lastEventTimestampMs = ev.eventTimestamp
+                        lastEventTimestampMs = ev.timeStamp
                         currentForegroundPkg = pkg
                     }
                     android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                        lastEventTimestampMs = ev.eventTimestamp
+                        lastEventTimestampMs = ev.timeStamp
                         currentForegroundPkg = pkg
                     }
                 }
@@ -160,12 +162,12 @@ class BankingLockForegroundService : Service() {
                 when (ev.eventType) {
                     android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
                         foregroundPkg = pkg
-                        lastEventTimestampMs = ev.eventTimestamp
+                        lastEventTimestampMs = ev.timeStamp
                         currentForegroundPkg = pkg
                     }
                     android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                         foregroundPkg = pkg
-                        lastEventTimestampMs = ev.eventTimestamp
+                        lastEventTimestampMs = ev.timeStamp
                         currentForegroundPkg = pkg
                     }
                 }
@@ -179,29 +181,16 @@ class BankingLockForegroundService : Service() {
         if (foregroundPkg == null && lastEventTimestampMs == 0L) {
             val coldNow = System.currentTimeMillis()
             val coldStartMs = coldNow - 300_000L
-            val coldEvents = usageStats.queryUsageStats(
-                android.app.usage.UsageStats.INTERVAL_DAILY,
+            val coldStats = usageStats.queryUsageStats(
+                android.app.usage.UsageStatsManager.INTERVAL_DAILY,
                 coldStartMs,
                 coldNow
             )
-            if (coldEvents != null) {
-                val coldEv = android.app.usage.UsageEvents.Event()
-                while (coldEvents.hasNextEvent()) {
-                    coldEvents.getNextEvent(coldEv)
-                    val pkg = coldEv.packageName ?: continue
-                    when (coldEv.eventType) {
-                        android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                            foregroundPkg = pkg
-                            lastEventTimestampMs = coldEv.eventTimestamp
-                            currentForegroundPkg = pkg
-                        }
-                        android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                            foregroundPkg = pkg
-                            lastEventTimestampMs = coldEv.eventTimestamp
-                            currentForegroundPkg = pkg
-                        }
-                    }
-                }
+            val latest = coldStats?.maxByOrNull { it.lastTimeUsed }
+            if (latest != null && latest.lastTimeUsed >= coldStartMs) {
+                foregroundPkg = latest.packageName
+                lastEventTimestampMs = latest.lastTimeUsed
+                currentForegroundPkg = latest.packageName
             }
         }
 
@@ -304,8 +293,8 @@ class BankingLockForegroundService : Service() {
         val updated = BankingPauseManager.addAccessibilityService(current, flat)
         if (updated == null) return false
 
-        context.contentResolver.putString(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-        context.contentResolver.putInt(Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
+        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
 
         BankingPauseManager.setBankingPauseActive(context, false)
         repo.setBankingPauseActive(context, false)
@@ -389,7 +378,7 @@ class BankingLockForegroundService : Service() {
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(android.R.drawable.ic_menu_revert, "Resume FocusGuard", resumePi)
-            .addAction(android.R.drawable.ic_menu_home, "Go Home", goHomePi)
+            .addAction(android.R.drawable.ic_menu_directions, "Go Home", goHomePi)
 
         val notification = builder.build()
         startForeground(BANKING_NOTIFICATION_ID, notification)
